@@ -1,0 +1,44 @@
+{
+  "owner": "",
+  "sender": "",
+  "signature": "",
+  "calendar": "",
+  "proof": [],
+  "proof_sources": {},
+  "holidays": [],
+  "budget_usd": 0,
+  "campaign": "team-training",
+  "offer": "A practical training session for teams that review data quality. Participants learn to spot duplicates and prevent import errors.",
+  "target": "Teams that regularly import shared data",
+  "buyers": [
+    "Team lead",
+    "Data manager",
+    "Learning coordinator"
+  ],
+  "signals": [
+    "New reporting system",
+    "Data quality initiative",
+    "Team training request"
+  ],
+  "exclusions": [
+    "Implementation ownership required",
+    "Individual learners",
+    "No engineering team"
+  ],
+  "good_fit": [
+    "Analysts migrating to a shared database",
+    "A manager planning a data review exercise",
+    "A training lead supporting new reporting tools"
+  ],
+  "poor_fit": [
+    "No data imports",
+    "A request for a managed implementation",
+    "No internal training sponsor"
+  ],
+  "samples": [
+    "How does your team catch duplicate entries?",
+    "I can share a short exercise with sample rows.",
+    "Which checks take the most time today?"
+  ],
+  "unapproved_asset": "shared/personal-exercise.md"
+}

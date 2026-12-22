@@ -1,0 +1,43 @@
+{
+  "owner": "",
+  "sender": "",
+  "signature": "",
+  "calendar": "",
+  "proof": [],
+  "proof_sources": {},
+  "holidays": [],
+  "budget_usd": 0,
+  "campaign": "process-review",
+  "offer": "A workflow review for operations teams. Map one process, measure delays and agree on a small pilot.",
+  "target": "Operations teams that manage their own service requests",
+  "buyers": [
+    "Operations manager",
+    "Service delivery lead"
+  ],
+  "signals": [
+    "New service desk",
+    "Growing support team",
+    "Request for workflow automation"
+  ],
+  "exclusions": [
+    "No process owner",
+    "No permission to share examples",
+    "Outsourced operations"
+  ],
+  "good_fit": [
+    "Service desk seeking help with routing",
+    "Support manager reviewing response times",
+    "Operations lead planning a workflow pilot"
+  ],
+  "poor_fit": [
+    "Team without a sponsor",
+    "Unrelated training inquiry",
+    "Fully outsourced service desk"
+  ],
+  "samples": [
+    "When two documents disagree, how does the reviewer locate the original text?",
+    "Could we walk through a synthetic case together?",
+    "I\u00e2\u20ac\u2122d start by agreeing which fields need a second review."
+  ],
+  "unapproved_asset": "shared/team-process.md"
+}

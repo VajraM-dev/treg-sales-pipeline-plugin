@@ -1,0 +1,16 @@
+# Operating checklist
+
+Use one campaign per session. The assistant runs sales.py from the installed plugin. Use a scope such as personal / team-training / dry / $0. Dry changes never carry into the next step. Review the plan before switching to live mode.
+
+| Playbook | Skill and result | Operator decision |
+| --- | --- | --- |
+| 01-03 Pilot and routing | pipeline and setup prepare a private campaign using personal, team, music or a custom profile | Assign one owner. Confirm offer, audience, conflicts, writing samples, proof, sender and holidays. Do not mix identities. |
+| 04 Connection | setup checks the Treg team, balance and free catalog. research quotes one free request at a time | Confirm each external request. The proposed paid budget is disabled. Use manual import for unsupported routes. |
+| 05 Discovery | research and leads score sourced evidence. check reveals only a guard status. lead shows one selected record | Review five rows before scaling. Check ten real prospects and record disagreements. Never infer a buyer's pain from hiring alone. |
+| 06 Conversation | outreach prepares a versioned draft, records actual contact and stops follow-ups on a reply. deals tracks the commercial outcome | Stage five reviewed drafts per sales profile. Check source, identity, permission, links, relevance and appropriate market rules manually. Record opt-outs promptly. Reserve a handoff for an agreed receiving campaign. |
+| 07 Review | crm opens Today. weekly reports counts, denominators, objections and overdue work. revenue checks current cash and costs | Reserve 30 minutes daily and 45 minutes on Friday. Pick one change based on evidence. Use separate reports for separate identities. |
+| 08 Release | Run python -B -m unittest discover -s tests from the distribution root for synthetic checks | Independently test an owned inbox, replies, sender, calendar and mobile links. Confirm queue readiness, time windows, permissions and applicable requirements. No send or scheduled job is included. |
+| 09 Money and Odoo | revenue records exact amounts and separates pending royalties, fees, invoices, settled receipts, costs, hours and performance income. odoo exports opportunities with stable identifiers | Set each campaign's monthly INR targets, capacity and spend limits. These are reporting targets. Review redacted totals across campaigns manually, avoiding duplicated targets. Test reimport and second-user permissions before sharing. No Odoo API writes. |
+| 10 Music label | release handles one release per campaign, restricted to the configured artist roster. Use outlets for the queue and channel for visits, clicks and purchases | Check rights, territories, submissions, track fit, tagged links and supporter permission. Review ten pitches across two channels from 30 candidates. Follow up once where allowed. Reconcile statements and evaluate at day 28. Record artist bookings only with permission. |
+
+The CRM is local and single-operator. An agent with user access can read local files and assert confirmation flags. The prompts require real human decisions but do not provide separate authentication for an approver. Never share a data root with an untrusted operator. Separate roots need manual suppression reconciliation. Back up the complete private directory with servers stopped.

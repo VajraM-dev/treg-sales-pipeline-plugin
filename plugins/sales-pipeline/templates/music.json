@@ -1,0 +1,52 @@
+{
+  "owner": "",
+  "sender": "",
+  "signature": "",
+  "calendar": "",
+  "proof": [],
+  "proof_sources": {},
+  "holidays": [],
+  "budget_usd": 0,
+  "campaign": "",
+  "offer": "Release promotion for authorized artists. Match each outlet to one track and measure store clicks and purchases separately.",
+  "target": "DJs, radio hosts, premiere channels, music press, independent curators, genre communities and existing opted-in supporters",
+  "buyers": [
+    "DJs and radio hosts",
+    "Premiere channels and music press",
+    "Independent curators",
+    "Genre communities",
+    "Existing supporters"
+  ],
+  "signals": [
+    "Recent set or tracklist with comparable music",
+    "Recent genre coverage or active playlist",
+    "Official submission route with an open deadline",
+    "Prior permission or opted-in support"
+  ],
+  "exclusions": [
+    "A&R and demo scouting",
+    "External signings",
+    "Guaranteed streams or paid placements",
+    "Closed submissions",
+    "Requests conflicting with label rights",
+    "Artists outside the allowlist"
+  ],
+  "good_fit": [
+    "DJ who played a comparable independent track in a recent set",
+    "Curator running an active playlist for similar independent music",
+    "Radio host whose recent tracklist matches the release genre"
+  ],
+  "poor_fit": [
+    "Demo submission asking for an external signing",
+    "Paid playlist promising guaranteed streams",
+    "Outlet whose submission route is closed or conflicts with label rights"
+  ],
+  "samples": [
+    "Your recent set featured a comparable percussion-driven track. This release may fit a similar slot.",
+    "I can share a private preview for an upcoming show.",
+    "Let me know if it fits your next set."
+  ],
+  "allowed_artists": [],
+  "followup_business_days": 4,
+  "unapproved_asset": ""
+}

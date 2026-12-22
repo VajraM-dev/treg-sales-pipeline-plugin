@@ -1,0 +1,2 @@
+# Sales Pipeline
+A lightweight, light CRM. Navy sidebar, teal accents, profile and campaign header, Today queue, deal board, account detail drawer with evidence and draft review, weekly metrics, and setup. Use compact tables, mobile cards, and clear empty, loading, blocked and error states. Keep each session bound to one profile and campaign. No send controls. Prioritize due human responses, overdue work, and drafts. Show explicit confirmation before recording a manual send.

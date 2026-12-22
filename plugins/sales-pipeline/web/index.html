@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sales Pipeline</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <aside>
+    <strong class="brand"><svg aria-hidden="true" viewBox="0 0 32 32"><path d="M3 23h7V9h7v14h7V4" fill="none" stroke="currentColor" stroke-width="5"/></svg>Sales Pipeline</strong>
+    <nav aria-label="Workspace">
+      <button aria-current="page">Today</button><button>Deals</button><button>Weekly</button><button>Setup</button>
+    </nav>
+    <small>Local CRM · Drafts only</small>
+  </aside>
+  <main>
+    <header><b id="profile">Workspace</b><span id="campaign"></span><button id="refresh">Refresh</button></header>
+    <div class="heading"><h1>Today</h1><button id="add" class="primary" disabled>+ Add account</button></div>
+    <div id="error" role="alert"></div>
+    <div id="notice" role="status">Loading campaign…</div>
+    <section id="page"></section>
+  </main>
+  <dialog aria-labelledby="title">
+    <header><h2 id="title"></h2><button id="close">Close</button></header>
+    <div id="problem" role="alert"></div>
+    <section id="detail"></section>
+  </dialog>
+</body>
+</html>

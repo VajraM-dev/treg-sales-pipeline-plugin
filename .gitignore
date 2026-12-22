@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.impeccable/
+.env
+.env.*
+.venv/
+*.zip
+*.db
+*.db-*
+*.sqlite*
+*.csv
+.sales-pipeline/
+**/config.json
+**/private/
+**/exports/
+*.log
+.DS_Store

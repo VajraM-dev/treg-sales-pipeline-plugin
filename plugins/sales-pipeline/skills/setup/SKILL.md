@@ -1,0 +1,14 @@
+---
+name: setup
+description: Interview the user and configure a sales profile, campaign, sender, approved proof, samples and Treg access.
+---
+
+Read ../../HARNESS.md and ../../REFERENCE.md. Conduct a short interview and apply the answers. Avoid handing the user a JSON editing exercise.
+
+1. Ask what they sell and who buys. Offer personal / team-training for teaching, team / process-review for delivery, music / a release slug for label campaigns, or custom lowercase slugs for their business. Confirm the scope, dry or live, and $0. Run profile. Show the starter or existing offer, missing fields and next step. Never overwrite an existing setup with init.
+2. For a new campaign, preview init. With permission for live creation run init once. In dry mode explain the proposed settings and stop before writing. Confirm operator, sender address, signature, HTTPS calendar, buyer, pain, deliverable and next step. Use a short first sentence in offer because it becomes the subject. Ask for optional tone, pricing and proposal guidance. Keep restricted material out.
+3. For music, skip the sales calendar and sales proof fields. Ask for the authorized artist roster and save it as `allowed_artists` through configure. The roster starts empty. Route release details and artist restrictions to ../release/SKILL.md. Refine target, buyers, exclusions, signals, three good fits and three poor fits. Verify the three writing samples with the owner and replace example text. Ask about holidays. Gather proof as exact permitted sentences and HTTPS sources. Show each pair before recording owner approval. Templates and bundled assets are unapproved. If no proof is available, continue research setup and clearly mark drafting blocked.
+4. Save answers in small groups through configure. Send only changed fields. Read existing proof and proof_sources before replacing them together, preserving other approved entries. Dry-preview changes and summarize the diff before committing. Never silently change an existing owner, signature or campaign. Use a new campaign if ownership changes.
+5. Read profile again. Report initialized, ready and missing. Readiness checks field completeness. Separately ask the owner to verify their sender, reply address, calendar and legal requirements before any real contact. No test emails.
+6. Offer Treg connection verification with connection and catalog. If requested and absent, follow the official Treg setup guide for this platform. Use interactive treg login locally and let the user authorize it. Never ask them to paste a token. Confirm team, balance and free catalog access. Allow manual imports without Treg.
+7. Finish with the exact next prompt using their scope. Offer to open the CRM via ../crm/SKILL.md or prepare a five-account free quote via ../research/SKILL.md. Never auto-start a lookup.

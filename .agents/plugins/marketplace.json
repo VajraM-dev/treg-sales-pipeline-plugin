@@ -1,0 +1,20 @@
+{
+  "name": "sales-tools",
+  "interface": {
+    "displayName": "Sales Tools"
+  },
+  "plugins": [
+    {
+      "name": "sales-pipeline",
+      "source": {
+        "source": "local",
+        "path": "./plugins/sales-pipeline"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

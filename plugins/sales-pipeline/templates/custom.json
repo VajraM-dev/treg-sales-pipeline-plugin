@@ -1,0 +1,32 @@
+{
+  "owner": "",
+  "sender": "",
+  "signature": "",
+  "calendar": "",
+  "proof": [],
+  "proof_sources": {},
+  "holidays": [],
+  "budget_usd": 0,
+  "campaign": "",
+  "offer": "",
+  "target": "",
+  "buyers": [],
+  "signals": [],
+  "exclusions": [],
+  "good_fit": [
+    "A target team requests a relevant pilot",
+    "A buyer announces a matching programme",
+    "A qualified team publishes a specific need"
+  ],
+  "poor_fit": [
+    "No target function",
+    "Outside the supported market",
+    "Restricted relationship"
+  ],
+  "samples": [
+    "How does your team handle this step today?",
+    "I can share a short example for review.",
+    "What would make a first trial useful?"
+  ],
+  "unapproved_asset": ""
+}

@@ -1,0 +1,13 @@
+{
+  "name": "sales-tools",
+  "description": "Local sales research and deal tracking tools.",
+  "owner": {
+    "name": "Sales Pipeline maintainers"
+  },
+  "plugins": [
+    {
+      "name": "sales-pipeline",
+      "source": "./plugins/sales-pipeline"
+    }
+  ]
+}
