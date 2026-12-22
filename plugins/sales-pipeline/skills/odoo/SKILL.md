@@ -3,23 +3,23 @@ name: odoo
 description: Prepare a manual Odoo opportunity CSV and check mapping, duplicate handling and permissions.
 ---
 
-Start by reading `../../HARNESS.md` (shared invocation, safeguards, scope, resolving the plugin root, privacy), then `../../REFERENCE.md` (Workspace, CRM inputs and HubSpot import), `../../shared/playbooks/operations.md`, and the selected profile's configuration. Confirm one profile, campaign, run mode and USD budget; propose dry mode and $0 when unspecified. Stay inside the selected profile and campaign. Dates are `YYYY-MM-DD`; the operating day is the local time of the host.
+Start by reading `../../HARNESS.md` (shared invocation, safeguards, scope, resolving the plugin root, privacy), then `../../REFERENCE.md` (Workspace, CRM inputs and HubSpot import), `../../shared/playbooks/operations.md`, and the selected workspace's profile configuration. These instructions work in Claude Code and Codex; guide the operator in plain language without requiring command syntax or JSON. Always run unscoped `sales.py workspace` first and resolve names to a workspace ID yourself; never ask for slugs or scan files. Explicitly selecting or changing workspace in the same session is allowed; no fresh session is required. Default to dry mode and `$0` when unspecified; export never spends, so keep `--budget 0` here. Paid research follows HARNESS.md. Stay inside the selected workspace. Dates are `YYYY-MM-DD`; the operating day is the local time of the host.
 
 Use the `odoo` action in this command form throughout (it is a read-only manual CSV export, writes to stdout and never calls Odoo):
 
 ```sh
-python "<plugin-root>/sales.py" --profile <profile> --campaign <campaign> --mode dry --budget 0 odoo
+python "<plugin-root>/sales.py" --workspace-id <id> --mode dry --budget 0 odoo
 ```
 
 1. **Confirm scope and export.** Choose a new private filename outside the repository and check that it does not already exist. Write UTF-8 CSV only after explicit request. For example:
 
    ```powershell
-   python "<plugin-root>/sales.py" --profile <profile> --campaign <campaign> --mode dry --budget 0 odoo | Out-File -Encoding utf8 -NoClobber "$HOME/<profile>-odoo-opportunities.csv"
+   python "<plugin-root>/sales.py" --workspace-id <id> --mode dry --budget 0 odoo | Out-File -Encoding utf8 -NoClobber "$HOME/<profile>-odoo-opportunities.csv"
    ```
 
    In POSIX shells redirect stdout (`> "$HOME/<profile>-odoo-opportunities.csv"`) after confirming the destination is unused, under a restrictive umask. Never upload the file automatically, write exports inside the repository or log private paths.
 
-2. **Know what the export contains.** `odoo.export(ctx, records)` emits one row per qualified sales opportunity with a clear ownership/suppression guard in the selected profile and campaign. It includes only stages `opportunity`, `proposal` and `won`; researched, qualified leads, contacted contacts, `discovery held`, `replied`, `later`, `lost`, closed, blocked, handed-off and suppressed records stay out. Music promotion contacts (`music`) are excluded from the sales forecast entirely, so the CLI refuses this export for the music profile. Keep promotion work and label receipts in a separate ledger linked by campaign ID; keep performance fees separate from music income.
+2. **Know what the export contains.** `odoo.export(ctx, records)` emits one row per qualified sales opportunity with a clear ownership/suppression guard in the selected workspace/profile and campaign. It includes only stages `opportunity`, `proposal` and `won`; researched, qualified leads, contacted contacts, `discovery held`, `replied`, `later`, `lost`, closed, blocked, handed-off and suppressed records stay out. Music promotion contacts (`music`) are excluded from the sales forecast entirely, so the CLI refuses this export for the music workspace/profile. Keep promotion work and label receipts in a separate ledger linked by campaign ID; keep performance fees separate from music income.
 
    Columns are stable and intended for manual mapping in Odoo's import screen:
 
@@ -47,4 +47,4 @@ python "<plugin-root>/sales.py" --profile <profile> --campaign <campaign> --mode
 
 5. **Keep the API boundary closed until verified.** This is manual CSV only; no Odoo API connector, credentials, session URLs or network calls belong in the plugin. Do not enable an API connection until the installed Odoo version and plan have been checked against Odoo's external API documentation, manual imports and reimports pass duplicate tests, the second-user permission and isolation tests pass for every profile, opt-out/suppression handling is confirmed, and the operator explicitly approves a read-first plan with changes reviewed before writes. If any check fails or is unavailable, continue with manual CSV or separate workspaces; never guess credentials or bypass permission tests.
 
-6. **Report.** Return the private file path, profile, campaign, row count, excluded-record summary (non-opportunity stages, Music promotion, non-clear guard, suppressed or cross-profile records), any blank costs, and the manual mapping/import steps. State explicitly that nothing was uploaded and that the Odoo API remains disabled until the checks above are verified.
+6. **Report.** Return the private file path, workspace/profile, campaign, row count, excluded-record summary (non-opportunity stages, Music promotion, non-clear guard, suppressed or unselected-workspace records), any blank costs, and the manual mapping/import steps. If the export has zero rows, report that empty result with the reasons and offer to check `leads` (`{}`), stages or the guard instead of fabricating rows. State explicitly that nothing was uploaded and that the Odoo API remains disabled until the checks above are verified. Use fictional examples in explanations and keep exports outside the public repository.

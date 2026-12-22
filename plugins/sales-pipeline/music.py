@@ -6,6 +6,7 @@ or writes financial ledger entries.
 import hashlib
 import json
 import math
+import priority
 import re
 import secrets
 from datetime import date, timedelta
@@ -1433,8 +1434,10 @@ def queue(ctx, data):
     if data:
         domain = _domain(data)
         outlet = _load_outlet(ctx,domain)
-        return dict(outlet=outlet,pitch=_get_pitch(ctx,domain),relationship=_get_registry(ctx,domain),
-                    guard=ctx.check(domain,outlet.get("email") or ""))
+        pitch = _get_pitch(ctx,domain)
+        guard = ctx.check(domain,outlet.get("email") or "")
+        outlet.update(priority.music(ctx.today,outlet,guard,(pitch or {}).get("status",outlet["status"])))
+        return dict(outlet=outlet,pitch=pitch,relationship=_get_registry(ctx,domain),guard=guard)
     items = []
     for row in ctx.db.execute("SELECT domain FROM outlets ORDER BY domain"):
         domain = row["domain"]
@@ -1444,7 +1447,8 @@ def queue(ctx, data):
                           status=pitch.get("status",outlet["status"]),deadline=outlet.get("deadline"),
                           guard=ctx.check(domain,outlet.get("email") or ""),
                           next_action=pitch.get("next_action"),next_date=pitch.get("next_date")))
-    return sorted(items,key=lambda item:-item["score"])
+        items[-1].update(priority.music(ctx.today,outlet,items[-1]["guard"],items[-1]["status"]))
+    return sorted(items,key=priority.rank)
 
 
 def handle(ctx, action, data):

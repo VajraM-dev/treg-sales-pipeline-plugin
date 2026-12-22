@@ -1,7 +1,9 @@
-"""Read-only Treg discovery. The provider's :free route is the spending boundary."""
+"""Free Treg discovery by default. Paid routes require both spending ceilings."""
 import hashlib
 import json
 import os
+import re
+from decimal import Decimal
 import subprocess
 from datetime import date, timedelta
 from pathlib import Path
@@ -45,6 +47,15 @@ def _treg(*args, body=None):
     return result
 
 
+def micro_usd(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9]{1,9}(?:\.[0-9]{1,6})?', value):
+        raise ValueError("Use a USD decimal string with at most six fractional digits")
+    amount = int(Decimal(value) * 1_000_000)
+    if amount <= 0:
+        raise ValueError("Use budget 0 for free research")
+    return amount
+
+
 def _text(value):
     if not isinstance(value, str) or not value.strip() or len(value) > 500 or not value.isprintable():
         raise ValueError("Expected non-empty text of at most 500 characters")
@@ -68,13 +79,11 @@ def _request(ctx, op, domain, inputs):
 
     record = workflow.account(ctx, domain)
     email = ""
+    import prospects
+    prospects.eligible(ctx,record)
     if op == "monitor":
-        if record["status"] not in ("monitor", "qualified"):
-            raise ValueError("News requires a monitored or qualified account")
         start = _text(inputs.get("from", (ctx.today - timedelta(days=90)).isoformat()))
         body = {"domain": domain, "from": date.fromisoformat(start).isoformat(), "limit": limit}
-    elif record["status"] != "qualified" or record.get("email"):
-        raise ValueError("Enrichment needs a qualified account without an existing contact")
     elif op == "buyer":
         body = {"company_domain": domain, "title": _text(inputs.get("title")), "limit": 1}
     elif op == "email":
@@ -91,7 +100,104 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+def reconcile(ctx, rows):
+    """Recover missing verdicts only from an exact, completed lookup for the active team."""
+    identity = _treg('whoami')
+    if identity.get('registry') != 'https://treg.to':
+        raise ValueError('Official registry required')
+    team = _text(identity.get('team'))
+    changes = []
+    for row in rows:
+        domain = row['domain']
+        if row.get('suppression') or row.get('status') == 'handed off':
+            continue
+        for person in row.get('contacts',[]):
+            if not person.get('email') or person.get('verification'):
+                continue
+            email = workflow.normalize_email(person['email'],domain)
+            workflow.check(ctx,domain,email)
+            keys = [_digest([ctx.profile,ctx.campaign,team,TOOLS['verify']+suffix,{'email':email},None])
+                    for suffix in ('',':free')]
+            matches = ctx.db.execute("""SELECT day,result,request_id FROM research
+                WHERE campaign=? AND domain=? AND operation='verify' AND status='done'
+                AND request_id IN (?,?) ORDER BY day DESC,rowid DESC""",
+                (ctx.campaign,domain,*keys)).fetchall()
+            if not matches:
+                continue
+            day,_,key = matches[0]
+            outcomes = [json.loads(record[1])['result']['output'] for record in matches]
+            if not all(isinstance(o,dict) and o.get('valid') is True and o.get('status')=='valid'
+                       for o in outcomes) or date.fromisoformat(day)>ctx.today:
+                continue
+            person.update(verification='valid',verified_date=day,verification_request_id=key)
+            workflow.save(ctx,row,'verification recovered',request_id=key)
+            changes.append(dict(domain=domain,verified_date=day,request_id=key))
+    return dict(saved=ctx.mode=='live',matches=changes)
+
+
+def run_plan(ctx, data):
+    """One user-authorized stage, never an automatic retry or a new allocation."""
+    if ctx.mode != 'live' or data.get('approved') is not True:
+        raise ValueError('Explicit authorization and live mode required')
+    route = 'paid' if ctx.budget else 'free'
+    if data.get('route') != route or set(data) != {'route','requests','approved'}:
+        raise ValueError('Match the approved route and campaign ceiling')
+    items = data['requests']
+    if not isinstance(items,list) or not 1 <= len(items) <= 5 or not all(isinstance(i,dict) for i in items):
+        raise ValueError('Supply one to five requests')
+    if ctx.budget:
+        spent = ctx.db.execute('SELECT coalesce(sum(charged_micro),0) FROM research WHERE campaign=?',
+                               (ctx.campaign,)).fetchone()[0]
+        share = (ctx.budget-spent)//len(items)
+        if share <= 0:
+            raise ValueError('Campaign budget exhausted')
+        cap = f'{share//1000000}.{share%1000000:06d}'
+        items = [{'max_cost_usd':cap, **item} for item in items]
+    return batch(ctx,'run_plan',{'requests':items})
+
+
+def batch(ctx, action, data):
+    requests = data.get("requests")
+    execute = action == "batch_lookup"
+    if (not isinstance(requests, list) or not 1 <= len(requests) <= 5 or
+            any(not isinstance(item,dict) or set(item)-{"domain","operation","inputs","max_cost_usd"}
+                for item in requests) or set(data)-{"requests","approved","approval_id"}):
+        raise ValueError("Supply one to five research requests")
+    if execute and (ctx.mode != "live" or data.get("approved") is not True):
+        raise ValueError("A live batch requires explicit approval")
+    quotes = [handle(ctx,"quote",item) for item in requests]
+    ids = [q["approval_id"] for q in quotes]
+    if len(set(ids)) != len(ids) or len({q["team"] for q in quotes}) != 1:
+        raise ValueError("Use distinct requests and one Treg team")
+    total = sum(q["total_micro"] for q in quotes)
+    if ctx.budget and total + quotes[-1]["spent_micro"] > ctx.budget:
+        raise ValueError("Batch exceeds campaign budget")
+    if not ctx.budget:
+        for q in quotes:
+            needed = sum(other["provider"] == q["provider"] and not other["cached"] for other in quotes)
+            if needed > q["free_remaining"]:
+                raise ValueError("Insufficient free allowance for this batch")
+    approval = _digest(ids)
+    if action=='batch_quote':
+        return dict(quotes=quotes, total_micro=total, approval_id=approval)
+    if execute and data.get("approval_id") != approval:
+        raise ValueError("Quote the exact batch again")
+    # Each call rechecks identity, account guards and spend under its own ledger lock.
+    return [handle(ctx,"lookup",dict(item,approved=True,approval_id=token))
+            for item,token in zip(requests,ids)]
+
+
 def handle(ctx, action, data):
+    if action == 'run_plan':
+        return run_plan(ctx,data)
+    if action in ("batch_quote","batch_lookup"):
+        return batch(ctx,action,data)
+    if action == "result":
+        row = ctx.db.execute("SELECT result FROM research WHERE request_id=? AND campaign=? AND status='done'",
+                             (_text(data.get("request_id")),ctx.campaign)).fetchone()
+        if not row:
+            raise ValueError("No completed lookup in this campaign")
+        return json.loads(row[0])
     if action == "connection":
         identity = _treg("whoami")
         if identity.get("registry") != "https://treg.to":
@@ -105,8 +211,11 @@ def handle(ctx, action, data):
     op = _text(data.get("operation"))
     if action not in ("quote", "lookup") or op not in TOOLS:
         raise ValueError("Unknown research action or operation")
-    if data.keys() - {"operation", "inputs", "domain", "approved", "approval_id"}:
+    if data.keys() - {"operation", "inputs", "domain", "approved", "approval_id", "max_cost_usd"}:
         raise ValueError("Unexpected research fields")
+    cap = micro_usd(data["max_cost_usd"]) if "max_cost_usd" in data else 0
+    if bool(cap) != bool(ctx.budget) or cap > ctx.budget:
+        raise ValueError("Paid calls require a campaign budget and a matching per-call limit")
     if action == "lookup" and (ctx.mode != "live" or data.get("approved") is not True):
         raise ValueError("Lookup requires live mode and explicit approval")
     domain = workflow.normalize_domain(data.get("domain")) if op != "discover" else data.get("domain", "")
@@ -117,23 +226,42 @@ def handle(ctx, action, data):
     team = _text(identity.get("team"))
     endpoint = _treg("catalog","get",TOOLS[op],"--org",team).get("endpoint") or {}
     remaining = (endpoint.get("daily_free") or {}).get("left")
-    if type(remaining) is not int or remaining < 1:
+    if cap and (endpoint.get("kind") != "routed" or endpoint.get("id") != TOOLS[op]):
+        raise ValueError("Cannot confirm a capped Treg route")
+    if not cap and (type(remaining) is not int or remaining < 1):
         raise ValueError("No confirmed free allowance. Use manual import.")
-    provider = TOOLS[op] + ":free"
+    provider = TOOLS[op] + ("" if cap else ":free")
     day = ctx.today.isoformat()
     key = _digest([ctx.profile, ctx.campaign, team, provider, body, day if op == "monitor" else None])
-    approval = _digest([key, day, ctx.budget])
-    if action == "quote":
-        return dict(team=team, provider=provider, inputs=body, max_calls=1, free_remaining=remaining,
-                    unit_micro=0, total_micro=0, approval_id=approval, day=day)
-    if data.get("approval_id") != approval:
-        raise ValueError("Quote required for today's exact request and active team")
+    approval = _digest([key, day, ctx.budget, cap])
     db = ctx.db
-    if db.in_transaction:
-        raise ValueError("Lookup requires an independent ledger transaction")
-    _request(ctx, op, domain, data.get("inputs", {}))
+    if action == "lookup":
+        if data.get("approval_id") != approval:
+            raise ValueError("Quote required for today's exact request and active team")
+        if db.in_transaction:
+            raise ValueError("Lookup requires an independent ledger transaction")
+    try:
+        if action == "lookup":
+            db.execute("BEGIN IMMEDIATE")
+            _request(ctx, op, domain, data.get("inputs", {}))
+        return _reserve(ctx, action, op, domain, team, provider, body, key, approval, day, remaining, cap)
+    finally:
+        if action == "lookup" and db.in_transaction:
+            db.rollback()
+
+
+def _reserve(ctx, action, op, domain, team, provider, body, key, approval, day, remaining, cap):
+    db = ctx.db
     if db.execute("SELECT 1 FROM research WHERE status NOT IN ('done','resolved') LIMIT 1").fetchone():
         raise ValueError("Review unresolved research in ledger before proceeding")
+    cached = db.execute("SELECT result FROM research WHERE request_id=? AND status='done'", (key,)).fetchone()
+    spent = db.execute("SELECT coalesce(sum(charged_micro),0) FROM research WHERE campaign=?", (ctx.campaign,)).fetchone()[0]
+    if cap and not cached and spent + cap > ctx.budget:
+        raise ValueError("Campaign budget exhausted or insufficient for this request")
+    if action == "quote":
+        return dict(team=team, provider=provider, inputs=body, max_calls=1, free_remaining=remaining,
+                    unit_micro=cap, total_micro=0 if cached else cap, cached=bool(cached),
+                    spent_micro=spent, budget_micro=ctx.budget, approval_id=approval, day=day)
     # Persist intent before I/O. A timeout or crash must never silently trigger a second call.
     inserted = db.execute("""INSERT INTO research
         (campaign,request_id,domain,operation,provider,day,status)
@@ -146,7 +274,8 @@ def handle(ctx, action, data):
             raise ValueError("Unresolved lookup. Review treg calls before proceeding.")
         return json.loads(result)
 
-    response = _treg("call", provider, "--org", team, "--method", "POST", "--data", "@-",
+    headers = ["-H", f"X-Treg-Route-Max-Cost: {cap//1000000}.{cap%1000000:06d}"] if cap else []
+    response = _treg("call", provider, "--org", team, "--method", "POST", "--data", "@-", *headers,
                      "-H", "Idempotency-Key: " + key, body=body)
     meta = response.get("_treg")
     result = response.get("result")
@@ -158,7 +287,7 @@ def handle(ctx, action, data):
     route = result.get("_treg")
     route = route if isinstance(route, dict) else {}
     served = route.get("served_by")
-    valid = (cost == 0 and meta.get("http_status") == 200 and "output" in result
+    valid = (cost is not None and cost <= cap and meta.get("http_status") == 200 and "output" in result
              and route.get("outcome") != "pending")
     result.pop("raw", None)
     db.execute("""UPDATE research SET status=?, provider=?, charged_micro=?, call_id=?, result=?
@@ -167,5 +296,5 @@ def handle(ctx, action, data):
                 cost, str(meta.get("call_id", "")), json.dumps(response), key))
     db.commit()
     if not valid:
-        raise ValueError("Unconfirmed free result. Review ledger and treg calls. No paid fallback.")
+        raise ValueError("Unconfirmed result. Review ledger and treg calls. No automatic retries.")
     return response

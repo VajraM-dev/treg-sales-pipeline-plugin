@@ -1,6 +1,6 @@
 {
   "name": "sales-pipeline",
   "author": {"name":"Sales Pipeline maintainers"},
-  "version": "1.2.0",
+  "version": "1.4.1",
   "description": "Research accounts with Treg, review evidence, prepare drafts and track deals in a local CRM."
 }

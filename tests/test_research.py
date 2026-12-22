@@ -87,13 +87,16 @@ class ResearchTests(unittest.TestCase):
     def test_contact_gates(self):
         domain = "example.org"
         self.data = dict(operation="verify", domain=domain, inputs={"email": "test@example.org"})
-        for status in ["verified", "monitor", "qualified"]:
+        for status in ["verified", "archived", "monitor", "qualified"]:
             record = dict(domain=domain, status=status, profile=self.ctx.profile, campaign=self.ctx.campaign)
             self.ctx.db.execute("INSERT OR REPLACE INTO accounts VALUES (?, ?, ?)",
                                 (domain, "test", json.dumps(record)))
-            self.ctx.check.return_value = "blocked" if status == "qualified" else "clear"
+            self.ctx.check.return_value = "blocked" if status in ("monitor","qualified") else "clear"
             with self.assertRaises(ValueError):
                 self.approved()
+            if status == "monitor":
+                self.ctx.check.return_value = "clear"
+                self.assertIn("approval_id", self.approved())
         self.ctx.check.return_value = "clear"
         approved = self.approved()
         research.handle(self.ctx, "lookup", approved)

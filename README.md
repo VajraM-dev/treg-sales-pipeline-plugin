@@ -1,10 +1,43 @@
 # Sales Pipeline
 
-A local sales CRM and shared plugin for Codex and Claude Code. Review account evidence, qualify buyers, prepare drafts, record replies and track deals from one profile at a time. The plugin never sends or schedules messages. Treg lookups require approval and a free route.
+A local sales CRM and shared plugin for Codex and Claude Code. Review account evidence, qualify buyers, prepare drafts, record replies and track deals from one profile at a time. The plugin never sends or schedules messages. Treg research defaults to free and needs explicit approval.
+
+## Open the dashboard
+
+If you have the Windows ZIP, extract it and open `plugins/sales-pipeline/SalesPipeline.exe`. The executable contains a Python runtime. From source, use `python plugins/sales-pipeline/sales.py open`. In Codex or Claude Code just say "Open Sales Pipeline, show all campaigns and find my buyers." Treg research still requires the Treg CLI and a local login.
+
+Use `workspace` to list available campaigns and counts without reading contact details into chat. The dashboard recognizes both the primary and legacy release stores, labels duplicates, and keeps records separate. An explicit SALES_HOME restricts discovery to that directory. No automatic database migration is performed. The private browser link grants access to **all listed campaigns** on this machine. Never share it.
+
+![Workspace overview showing three fictional campaigns](crm-preview.png)
+
+## Run your first campaign
+
+After installation, select Sales Pipeline in a fresh session and try this prompt.
+
+> Set up my studio profile and a spring campaign in live mode at $0. Interview me about the offer and target audience. Find five companies, then identify two relevant buyer roles at each. Quote each batch before running it. Check work emails and show the sources, missing details and next actions in Leads. Open my CRM. Do not send anything.
+
+This example asks for quotes. For an uninterrupted run, authorize the team, campaign, route and spending ceiling up front. The agent can research people on suitable accounts that still lack buying signals. This does not qualify those accounts for outreach. Use **Leads** to review all accounts, including archived ones. Use **New campaign** to start another brief under the same profile. Each campaign has its own setup and requires an explicit selection.
+
+For paid research give the agent a cumulative campaign ceiling and explicit permission to proceed. Each approved batch divides remaining funds between its requests unless you supply smaller limits. You can request a quote before execution. The [research instructions](plugins/sales-pipeline/HARNESS.md) explain limits and recovery. No automatic paid fallback is enabled. HubSpot synchronization remains on the roadmap.
+
+For example, after setting up the campaign and confirming the Treg team, try this prompt.
+
+> Use the studio profile and spring campaign on the Studio team in live mode. I authorize paid Treg research up to $0.50 total for this campaign, including previous spend. Find five potential buyers, save sourced contacts and show me the strongest leads. Stop if the cost is uncertain. Do not send anything.
+
+## How to read lead scores
+
+In **Leads**, filter by temperature and open a record to see why it ranked there and what to check next. The original evidence score determines the initial stage. Research priority changes as you find contacts and as evidence ages. An archived account can become Warm while it still needs qualification.
+
+- **Hot** indicates an active buying conversation or a strong match with recent evidence of need.
+- **Warm** identifies a promising account that needs more research. A verified email alone cannot establish demand.
+- **Cold** means the evidence is weak. If the first five accounts look identical, revisit the target and search terms before spending more.
+- **Blocked** keeps excluded or restricted records out of prospecting.
+
+Music has separate rules. An outlet with strong genre fit can stay Warm until its submission route is confirmed open. See the [scoring rules](plugins/sales-pipeline/shared/qualification.md#research-priority-and-qualification) for weights, freshness and qualification checks. No temperature authorizes outreach.
 
 ## Work in the coding assistant
 
-Once installed, start a new session. Select Sales Pipeline in Codex or use the Claude Code command in the table. Tell the assistant which profile and campaign to use and whether to preview or save. Start with a zero budget. Use a fresh session for a different identity.
+Once installed, start a new session. Select Sales Pipeline in Codex or use the Claude Code command in the table. Tell the assistant which profile and campaign to use and whether to preview or save. Start with a zero budget. Select another workspace explicitly when switching identities.
 
 | Claude Code command | What to ask either assistant |
 | --- | --- |
@@ -30,7 +63,7 @@ Download the whole directory, open a terminal at its root and use Python 3.11 or
 python plugins/sales-pipeline/demo.py
 ```
 
-Open the private loopback link printed in your terminal. In **Today**, select a domain to review the evidence and available actions. Try **Deals** and **Weekly**. The demo uses 12 fictional accounts and disables external research. Press Ctrl+C to stop and discard demo changes. Never forward or publish a server URL. It grants access to that session.
+Open the private loopback link printed in your terminal. In **Leads**, select a domain to review the evidence and available actions. Try **Home** and **Weekly**. The demo uses 12 fictional accounts and disables external research. Press Ctrl+C to stop and discard demo changes. Never forward or publish a server URL. It grants access to that session.
 
 ## Install the plugin
 
@@ -71,9 +104,9 @@ python sales.py --profile personal --campaign team-training --mode live --budget
 python sales.py --profile personal --campaign team-training --mode live --budget 0 serve
 ```
 
-1. Open the link and complete **Setup** before adding accounts. Stop the server with Ctrl+C. For the second starter, repeat both commands in a fresh session with `--profile team --campaign process-review`. Use `music` with one campaign per release for the label workflow. Ask the setup skill to configure the authorized roster before drafting pitches or entering bookings. Other profile slugs use the custom starter.
+1. Open the link and complete **Setup** before adding accounts. Stop the server with Ctrl+C. For the second starter, repeat both commands with `--profile team --campaign process-review`. Use `music` with one campaign per release for the label workflow. Ask the setup skill to configure the authorized roster before drafting pitches or entering bookings. Other profile slugs use the custom starter.
 2. Use the setup skill to complete the profile, or edit the private `config.json` path printed by init. Replace example buyer criteria, signals, exclusions, good and poor fits, and three writing samples. Set holidays as ISO dates. Review [the exercise](plugins/sales-pipeline/shared/personal-exercise.md) or [the workflow walkthrough](plugins/sales-pipeline/shared/team-process.md) before approving any claim. Each approved sentence in `proof` needs its exact text as a key in `proof_sources` pointing to a permitted URL. Both start empty.
-3. Restart serve. Use **Add account** or the [CLI reference](plugins/sales-pipeline/REFERENCE.md) to import reviewed facts. Check replies and due work daily. Review cohorts each Friday. No recurring job is installed.
+3. Restart serve. Use **Add lead** or the [CLI reference](plugins/sales-pipeline/REFERENCE.md) to import reviewed facts. Check replies and due work daily. Review cohorts each Friday. No recurring job is installed.
 
 ## Optional Treg research
 
@@ -90,6 +123,18 @@ Never put keys in this repository or in agent prompts. Catalog and quote request
 ## Playbook coverage
 
 The [operating checklist](plugins/sales-pipeline/CHECKLIST.md) connects each step to a skill and explains which checks must happen outside the plugin. The coding assistant handles research, drafting, music and finance actions. The browser shows the sales queue, release outlet summaries and current-month figures. Use the assistant to update the label and financial ledgers.
+
+## Test and package from source
+
+From a clean Git checkout with Python 3.11 or later, run `python -B -m unittest discover -s tests`. The tests use synthetic records. To build the Windows ZIP, run these commands in PowerShell at the repository root.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install "pyinstaller>=6,<7"
+.\.venv\Scripts\python.exe build_windows.py "$HOME\Downloads\Sales-Pipeline"
+```
+
+The output directory contains an unsigned `SalesPipeline.exe` and `sales-pipeline-windows.zip`. Extract the ZIP for plugin installation. The executable alone opens the dashboard. Treg requires a separate installation and login.
 
 ## Operating boundaries
 

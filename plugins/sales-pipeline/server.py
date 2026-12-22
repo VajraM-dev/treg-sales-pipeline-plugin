@@ -57,14 +57,14 @@ def make_server(execute):
                 not secrets.compare_digest(self.headers.get('Authorization','').encode(),b'Bearer '+token.encode())):
                 return self.respond(403,{'error':'Reopen the private CRM link.'})
             action = self.path.removeprefix('/api/')
-            if self.path != '/api/'+action or action not in ACTIONS | {'configure','dashboard'}:
+            if self.path != '/api/'+action or action not in ACTIONS | {'workspace','configure','dashboard','campaigns','create_campaign','leads'}:
                 return self.respond(404,{'error':'Unknown action'})
             httpd.last_use = time.monotonic()
             try:
                 if self.headers.get_content_type()!='application/json':
                     raise ValueError('Expected JSON up to 256 KiB')
                 data = json.loads(body)
-                if action=='configure' and (not isinstance(data,dict) or set(data)-{'owner','sender','signature','offer','calendar'}):
+                if action=='configure' and (not isinstance(data,dict) or set(data)-{'workspace_id','owner','sender','signature','offer','calendar'}):
                     raise ValueError('Use the setup skill for proof and campaign changes')
                 result = execute(action,data)
             except ValueError as exc:

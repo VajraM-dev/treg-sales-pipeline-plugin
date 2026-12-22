@@ -3,6 +3,7 @@ import json
 import math
 import re
 import secrets
+import priority
 from datetime import date, timedelta
 from urllib.parse import urlsplit
 
@@ -209,7 +210,8 @@ def handle(ctx, action, data):
         check(ctx, domain, email)
         require(not rec["suppression"] and status != "handed off", "blocked")
     if action == "qualify":
-        require(status == "researched" and rec["score"] >= 70 and not rec["disqualifiers"],
+        assessment = priority.sales(ctx,dict(rec,guard="clear"))
+        require(priority.can_qualify(ctx,rec,assessment),
                 "not eligible for enrichment")
         ctx.claim(domain)
         rec.update(status="qualified", review=field(data, "review"), next_action="Verify buyer and work email",

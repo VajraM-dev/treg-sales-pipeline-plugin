@@ -15,11 +15,13 @@ import sqlite3
 import sys
 from types import SimpleNamespace
 import onboarding
+import priority
 import research
 import workflow
+import workspace
 
 ROOT = Path(__file__).resolve().parent
-RESEARCH = {'catalog', 'quote', 'lookup', 'connection'}
+RESEARCH = {'catalog', 'quote', 'lookup', 'connection', 'batch_quote', 'batch_lookup', 'result','run_plan','reconcile'}
 MUSIC = {'outlets','release','outlet','pitch','channel'}
 FINANCE = {'targets','entry','revenue'}
 ACTIONS = {'replace','import','qualify','verify','draft','approve','contacted','reply','stage','handoff','task'}
@@ -39,11 +41,13 @@ def starter(profile, campaign):
     return config
 
 
-def initialize(folder, profile, campaign):
-    config = starter(profile, campaign)
+def initialize(folder, profile, campaign, config=None):
+    if config is None:
+        config = starter(profile, campaign)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    registry = HOME/'registry.db'
-    if not registry.exists() and any(HOME.glob('*/*/config.json')):
+    home = folder.parent.parent
+    registry = home/'registry.db'
+    if not registry.exists() and any(home.glob('*/*/config.json')):
         raise ValueError('Restore missing registry before continuing')
     first = not registry.exists()
     with closing(sqlite3.connect(registry)) as db, db:
@@ -110,6 +114,34 @@ def records(ctx):
     return [workflow.account(ctx,row[0]) for row in ctx.db.execute('SELECT domain FROM accounts ORDER BY domain')]
 
 
+def campaign_action(ctx, action, data):
+    parent = ctx.home/ctx.profile
+    if action == 'campaigns':
+        result = []
+        for path in sorted(parent.glob('*/config.json')):
+            if path.resolve() != path:
+                continue
+            cfg = json.loads(path.read_text(encoding='utf-8-sig'))
+            if (cfg.get('profile') != ctx.profile or cfg.get('campaign') != path.parent.name
+                    or cfg.get('registry_id') != ctx.config['registry_id']):
+                raise ValueError('Campaign identity mismatch')
+            result.append({k:cfg.get(k,'') for k in ('campaign','target','offer')})
+        return result
+    if set(data) != {'campaign','target','offer','buyers'} or not isinstance(data['campaign'],str):
+        raise ValueError('Provide campaign, target, offer and buyers')
+    name = slug(data['campaign'])
+    folder = parent/name
+    if folder.exists() or folder.is_symlink():
+        raise ValueError('Campaign already exists')
+    fields = {k:data[k] for k in ('target','offer','buyers')}
+    config = onboarding.configure(starter(ctx.profile,name),fields)
+    if not all(config[k] for k in fields):
+        raise ValueError('Enter a target, offer and at least one buyer role')
+    if ctx.mode == 'live':
+        initialize(folder,ctx.profile,name,config)
+    return dict(campaign=name, saved=ctx.mode=='live', profile=ctx.profile)
+
+
 def monday(day):
     d = date.fromisoformat(day)
     return str(d-timedelta(days=d.weekday()))
@@ -119,48 +151,82 @@ def dashboard(ctx):
     accounts = records(ctx)
     today = str(ctx.today)
     overdue, pause, objections = [], [], Counter()
-    groups, by_domain = {}, {}
+    groups, by_domain, spend_micro = {}, {}, {}
+    stages = ('discovery held', 'opportunity', 'proposal', 'won')
     def group(week, signal):
-        return groups.setdefault((week,signal),dict(week=week,signal_type=signal,
-            contacted=0,delivered=0,positive=0,meetings=0,opportunities=0,proposals=0,wins=0,spend_usd=0))
+        key = (week, signal)
+        if key not in groups:
+            groups[key] = dict(week=week, signal_type=signal,
+                contacted=0, delivered=0, positive=0, meetings=0, opportunities=0,
+                proposals=0, wins=0, spend_usd=0)
+        return groups[key]
     for r in accounts:
-        if r.get('next_date') and r['next_date'] < today:
-            overdue.append(r['domain'])
-            if r.get('status') == 'replied' and not r.get('answered'):
+        domain = r['domain']
+        status = r.get('status')
+        r['guard'] = ctx.check(domain, r.get('email') or '')
+        r.update(priority.sales(ctx,r))
+        r['can_qualify'] = priority.can_qualify(ctx,r,r)
+        if workspace.overdue(r,today):
+            overdue.append(domain)
+            if status == 'replied' and not r.get('answered') and r.get('reply') not in ('later', 'out of office'):
                 pause.append('Overdue response')
         if r.get('objection'):
             objections[r['objection']] += 1
-        r['guard'] = ctx.check(r['domain'], r.get('email') or '')
-        if r['guard'] != 'clear' and not r.get('suppression') and r['status']!='handed off':
+        if r['guard'] != 'clear' and not r.get('suppression') and status != 'handed off':
             pause.append('Ownership or suppression conflict')
         first = r.get('first_contact')
-        g = group(monday(first) if first else 'Uncontacted',r['signal_type'])
-        by_domain[r['domain']] = g
+        week = 'Uncontacted'
+        if first:
+            try:
+                week = monday(first)
+            except (TypeError, ValueError):
+                pass
+        g = group(week, r.get('signal_type') or 'Unknown')
+        by_domain[domain] = g
         if first:
             g['contacted'] += 1
             delivered = bool(r.get('delivered'))
-            g['delivered'] += delivered
-            events = {h['event'] for h in r.get('history',[])}
-            g['positive'] += int(delivered and ('interested' in events or r.get('reply')=='interested'))
-            for field,event in [('meetings','discovery held'),('opportunities','opportunity'),('proposals','proposal'),('wins','won')]:
-                g[field] += int(event in events)
-    for row in ctx.db.execute('SELECT domain,provider,operation,charged_micro,status FROM research WHERE campaign=?',(ctx.campaign,)):
-        g = by_domain.get(row['domain']) or group('Unattributed','Discovery')
-        g['spend_usd'] += (row['charged_micro'] or 0)/1_000_000
-        if row['status'] not in ('done','resolved'):
+            g['delivered'] += int(delivered)
+            history = r.get('history') if isinstance(r.get('history'), list) else []
+            events = {h.get('event') for h in history if isinstance(h, dict)}
+            g['positive'] += int(delivered and ('interested' in events or r.get('reply') == 'interested'))
+            achieved = set(events)
+            if status in stages:
+                achieved.update(stages[:stages.index(status) + 1])
+            for field, event in [('meetings', 'discovery held'), ('opportunities', 'opportunity'),
+                                 ('proposals', 'proposal'), ('wins', 'won')]:
+                g[field] += int(event in achieved)
+    for row in ctx.db.execute('SELECT domain,charged_micro,status FROM research WHERE campaign=?', (ctx.campaign,)):
+        g = by_domain.get(row['domain']) or group('Unattributed', 'Discovery')
+        key = (g['week'], g['signal_type'])
+        spend_micro[key] = spend_micro.get(key, 0) + (row['charged_micro'] or 0)
+        if row['status'] not in ('done', 'resolved'):
             pause.append('Review unresolved research')
-    cutoff = str(ctx.today-timedelta(days=6))
-    if sum(any(h['event']=='bounce' and h['date']>=cutoff for h in r['history']) for r in accounts)>=2:
+    for g in groups.values():
+        key = (g['week'], g['signal_type'])
+        if key in spend_micro:
+            g['spend_usd'] = spend_micro[key] / 1_000_000
+    cutoff = str(ctx.today - timedelta(days=6))
+    bounces = 0
+    for r in accounts:
+        history = r.get('history') if isinstance(r.get('history'), list) else []
+        if any(isinstance(h, dict) and h.get('event') == 'bounce'
+               and isinstance(h.get('date'), str) and cutoff <= h['date'] <= today
+               for h in history):
+            bounces += 1
+    if bounces >= 2:
         pause.append('Repeated bounces')
     for g in groups.values():
-        for metric,n,d in [('positive_rate','positive','delivered'),('meeting_rate','meetings','contacted'),('cost_per_meeting','spend_usd','meetings')]:
-            g[metric] = g[n]/g[d] if g[d] else None
+        for metric, n, d in [('positive_rate', 'positive', 'delivered'),
+                             ('meeting_rate', 'meetings', 'contacted'),
+                             ('cost_per_meeting', 'spend_usd', 'meetings')]:
+            g[metric] = g[n] / g[d] if g[d] else None
     recommendation = f'Resolve {len(overdue)} overdue actions before adding accounts.' if overdue else (
         f'Review the leading objection before changing the opener ({objections.most_common(1)[0][1]} recorded).' if objections else
         f'Review replies individually before changing targeting ({sum(g["contacted"] for g in groups.values())} accounts contacted).')
-    weekly = dict(groups=list(groups.values()),overdue=overdue,objections=dict(objections.most_common(3)),recommendation=recommendation)
-    accounts.sort(key=lambda r:(r.get('status')!='replied', r.get('next_date') or '9999', r['domain']))
-    return dict(profile=ctx.profile,campaign=ctx.campaign,today=today,config=ctx.config,accounts=accounts,weekly=weekly,pause=sorted(set(pause)))
+    weekly = dict(groups=list(groups.values()), overdue=overdue, objections=dict(objections.most_common(3)), recommendation=recommendation)
+    accounts.sort(key=lambda r: (r.get('status') != 'replied', r.get('next_date') or '9999', r['domain']))
+    return dict(profile=ctx.profile, campaign=ctx.campaign, today=today, config=ctx.config, accounts=accounts, weekly=weekly, pause=sorted(set(pause)))
 
 
 def export(ctx):
@@ -177,18 +243,23 @@ def export(ctx):
     return out.getvalue()
 
 
-def run(profile,campaign,mode,budget,action,data):
-    if mode not in ('dry','live') or str(budget) != '0' or not isinstance(data,dict):
+def run(profile,campaign,mode,budget,action,data,*,home=None):
+    home = HOME if home is None else home
+    if mode not in ('dry','live') or not isinstance(data,dict) or (
+            str(budget) != '0' and action not in ('quote','lookup','batch_quote','batch_lookup','run_plan')):
         raise ValueError('Use dry or live mode, budget 0 and an object payload')
-    if profile=='music' and action in ACTIONS|{'export','odoo','lead'}:
+    ceiling = research.micro_usd(str(budget)) if str(budget) != '0' else 0
+    if profile=='music' and action in ACTIONS|{'export','odoo','lead','leads','prospect','campaigns','create_campaign'}:
         raise ValueError('Use release and outlet actions for Music label')
     if profile!='music' and action in MUSIC:
         raise ValueError('Music actions require music')
-    folder = HOME/slug(profile)/slug(campaign)
+    folder = home/slug(profile)/slug(campaign)
+    if folder.resolve() != folder or any((folder/f).is_symlink() for f in ('config.json','crm.db')):
+        raise ValueError('Unexpected campaign path')
     if action=='init':
         if mode=='dry':
             return {'would_create':str(folder)}
-        HOME.mkdir(exist_ok=True,mode=0o700)
+        home.mkdir(exist_ok=True,mode=0o700)
         return initialize(folder,profile,campaign)
     path = folder/'config.json'
     if action=='profile' and not path.exists():
@@ -208,7 +279,7 @@ def run(profile,campaign,mode,budget,action,data):
                 json.dump(updated,out,indent=2,ensure_ascii=False)
             tmp.replace(path)
         return {'saved':mode=='live', **onboarding.readiness(updated)}
-    registry = HOME/'registry.db'
+    registry = home/'registry.db'
     if not registry.is_file():
         raise ValueError('Cross-profile registry unavailable')
     today = date.today()
@@ -216,13 +287,24 @@ def run(profile,campaign,mode,budget,action,data):
     with closing(sqlite3.connect(source if mode=='live' or source.exists() else ':memory:', isolation_level=None,uri=True)) as db:
         db.row_factory = sqlite3.Row
         db.execute('ATTACH DATABASE ? AS registry',(registry.as_uri()+'?mode=rw',))
-        ctx = SimpleNamespace(db=db,profile=profile,campaign=campaign,config=config,today=today,mode=mode,budget=0)
+        ctx = SimpleNamespace(db=db,home=home,profile=profile,campaign=campaign,config=config,today=today,mode=mode,budget=ceiling)
         guards(ctx)
-        if action!='lookup' or mode=='dry':
+        if action not in ('lookup','batch_lookup','run_plan') or mode=='dry':
             db.execute('BEGIN IMMEDIATE')
         db.execute('CREATE TABLE IF NOT EXISTS accounts(domain TEXT PRIMARY KEY,campaign TEXT NOT NULL,record TEXT NOT NULL)')
         research.setup(db)
-        if action in MUSIC:
+        if action=='summary':
+            return workspace.summary(ctx,records(ctx))
+        if action=='reconcile':
+            result = research.reconcile(ctx,records(ctx))
+        elif action in ('campaigns','create_campaign'):
+            result = campaign_action(ctx,action,data)
+        elif action=='leads':
+            result = sorted(dashboard(ctx)['accounts'],key=priority.rank)
+        elif action=='prospect':
+            import prospects
+            result = prospects.handle(ctx,action,data)
+        elif action in MUSIC:
             import music
             result = music.queue(ctx,data) if action=='outlets' else music.handle(ctx,action,data)
         elif action in FINANCE:
@@ -236,6 +318,8 @@ def run(profile,campaign,mode,budget,action,data):
             if action=='lead':
                 result = workflow.account(ctx,domain)
                 result['guard'] = ctx.check(domain,result.get('email',''))
+                result.update(priority.sales(ctx,result))
+                result['can_qualify'] = priority.can_qualify(ctx,result,result)
             else:
                 email = workflow.normalize_email(data['email'],domain) if 'email' in data else ''
                 result = {'guard':ctx.check(domain,email)}
@@ -273,11 +357,14 @@ def run(profile,campaign,mode,budget,action,data):
             elif action=='today' and profile=='music':
                 result = dict(today=result['today'],outlets=result['outlets'],pause=result['pause'])
             elif action=='today':
-                fields = ('domain','status','score','next_action','next_date','guard','reply','source_url','signal_date')
+                fields = ('domain','status','score','next_action','next_date','guard','reply','source_url','signal_date',
+                          'temperature','priority_score','priority_reason','priority_action')
                 result = dict(today=result['today'],pause=result['pause'],accounts=[
                     {k:r.get(k) for k in fields} for r in result['accounts']
                     if (r.get('next_date') and r['next_date']<=str(today)) or
-                    (r['status']=='replied' and not r.get('answered') and r.get('reply') not in ('later','out of office'))])
+                    (r['status']=='replied' and not r.get('answered') and r.get('reply') not in ('later','out of office'))],
+                    research=[{k:r.get(k) for k in fields} for r in sorted(result['accounts'],key=priority.rank)
+                              if r['temperature'] in ('hot','warm') and r['status'] in ('archived','monitor','researched')])
         elif action in ACTIONS:
             if action in ('approve','contacted') and dashboard(ctx)['pause']:
                 raise ValueError('Outreach paused. Review dashboard')
@@ -291,25 +378,37 @@ def run(profile,campaign,mode,budget,action,data):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('profile','campaign','budget'):
-        parser.add_argument('--'+name,required=True)
-    parser.add_argument('--mode',choices=('dry','live'),default='dry')
-    parser.add_argument('action',choices=sorted(ACTIONS|RESEARCH|MUSIC|FINANCE|{'odoo','init','profile','configure','dashboard','today','lead','check','weekly','export','serve','open','ledger','resolve'}))
+    for name in ('profile','campaign','budget','workspace-id'):
+        parser.add_argument('--'+name)
+    parser.add_argument('--mode',choices=('dry','live'))
+    parser.add_argument('action',choices=sorted(ACTIONS|RESEARCH|MUSIC|FINANCE|{'workspace','campaigns','create_campaign','prospect','leads','odoo','init','profile','configure','dashboard','today','lead','check','weekly','export','serve','open','ledger','resolve'}))
     parser.add_argument('file',nargs='?')
-    args = parser.parse_args()
-    def execute(action,data):
-        return run(args.profile,args.campaign,args.mode,args.budget,action,data)
+    args = parser.parse_args(['open'] if getattr(sys,'frozen',False) and len(sys.argv)==1 else None)
+    directory = workspace.Directory(HOME,run,slug)
+    home = HOME
+    if args.action=='workspace':
+        print(json.dumps(directory.listing(),indent=2))
+        return
+    if args.workspace_id:
+        if args.profile or args.campaign:
+            parser.error('Choose either --workspace-id or --profile and --campaign')
+        home,args.profile,args.campaign = directory.resolve(args.workspace_id)
+    if bool(args.profile) != bool(args.campaign):
+        parser.error('Select both profile and campaign or use workspace')
     if args.action in ('serve','open'):
         import server
-        if args.mode!='live':
-            raise ValueError('Use --mode live for local CRM edits')
-        execute('dashboard',{})
-        server.serve(execute, launch=args.action=='open')
+        if args.budget not in (None,'0') or args.mode=='dry' or (args.action=='serve' and args.mode!='live'):
+            raise ValueError('Use budget 0 for the local CRM and live mode for serve')
+        if args.profile:
+            directory.select(home,slug(args.profile),slug(args.campaign))
+        server.serve(directory.execute, launch=args.action=='open')
         return
+    if not args.profile or args.budget is None:
+        parser.error('Use workspace to select a campaign, then supply --budget')
     data = {}
     if args.file:
         data = json.load(sys.stdin) if args.file=='-' else json.loads(Path(args.file).read_text(encoding='utf-8-sig'))
-    result = execute(args.action,data)
+    result = run(args.profile,args.campaign,args.mode or 'dry',args.budget,args.action,data,home=home)
     if args.action in ('export','odoo'):
         sys.stdout.buffer.write(result.encode('utf8'))
     else:
@@ -321,5 +420,7 @@ if __name__=='__main__':
         os.umask(0o077)
     try:
         main()
+    except PermissionError:
+        sys.exit("Access denied. Use the original OS account and SALES_HOME. Grant the agent access to that private folder before retrying. Do not create a second registry.")
     except (ValueError,KeyError,TypeError,OSError,sqlite3.Error,RuntimeError) as exc:
         sys.exit(str(exc))

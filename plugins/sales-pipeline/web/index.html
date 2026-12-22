@@ -8,24 +8,124 @@
   <script defer src="/app.js"></script>
 </head>
 <body>
-  <aside>
-    <strong class="brand"><svg aria-hidden="true" viewBox="0 0 32 32"><path d="M3 23h7V9h7v14h7V4" fill="none" stroke="currentColor" stroke-width="5"/></svg>Sales Pipeline</strong>
-    <nav aria-label="Workspace">
-      <button aria-current="page">Today</button><button>Deals</button><button>Weekly</button><button>Setup</button>
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" focusable="false"><path d="M4 24h6V10h6v14h6V4h6" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="square"/></svg>
+      </span>
+      <span>Sales Pipeline</span>
+    </div>
+    <nav id="nav" aria-label="Workspace">
+      <button type="button" data-view="home" aria-current="page">Home</button>
+      <button type="button" data-view="leads">Leads</button>
+      <button type="button" data-view="deals" hidden>Deals</button>
+      <button type="button" data-view="weekly">Weekly</button>
+      <button type="button" data-view="setup">Setup</button>
     </nav>
-    <small>Local CRM · Drafts only</small>
+    <div class="sidebar-note">
+      <span class="sidebar-note-label">Drafts only</span>
+      <p>Only you can send outreach.</p>
+    </div>
   </aside>
+
   <main>
-    <header><b id="profile">Workspace</b><span id="campaign"></span><button id="refresh">Refresh</button></header>
-    <div class="heading"><h1>Today</h1><button id="add" class="primary" disabled>+ Add account</button></div>
-    <div id="error" role="alert"></div>
-    <div id="notice" role="status">Loading campaign…</div>
-    <section id="page"></section>
+    <header class="topbar">
+      <div class="workspace">
+        <span class="eyebrow">Workspace</span>
+        <div class="workspace-name"><b id="profile">No workspace selected</b><span class="workspace-slash" aria-hidden="true">/</span><span id="campaign"></span></div>
+        <div class="workspace-picker">
+          <label>
+            <span class="sr-only">Profile</span>
+            <select id="profileSelect" aria-label="Choose profile" disabled>
+              <option value="">Select profile…</option>
+            </select>
+          </label>
+          <label>
+            <span class="sr-only">Campaign</span>
+            <select id="campaignSelect" aria-label="Choose campaign" disabled>
+              <option value="">Select campaign…</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="allWorkspaces" class="secondary" type="button" hidden>All campaigns</button>
+        <button id="newCampaign" class="secondary" type="button" hidden>+ New campaign</button>
+        <button id="refresh" class="secondary" type="button">Refresh</button>
+      </div>
+    </header>
+
+    <section class="page-heading" aria-labelledby="pageTitle">
+      <div>
+        <p id="pageEyebrow" class="eyebrow">All profiles and campaigns</p>
+        <h1 id="pageTitle">Workspace overview</h1>
+      </div>
+      <button id="add" class="primary" type="button" disabled>+ Add lead</button>
+    </section>
+
+    <div id="pauseBanner" class="callout warning" role="status" hidden></div>
+    <div id="workspaceWarnings" class="callout warning" role="status" hidden></div>
+    <div id="error" class="form-error" role="alert"></div>
+    <div id="notice" role="status">Loading workspace…</div>
+    <section id="page" aria-live="polite"></section>
   </main>
-  <dialog aria-labelledby="title">
-    <header><h2 id="title"></h2><button id="close">Close</button></header>
-    <div id="problem" role="alert"></div>
-    <section id="detail"></section>
+
+  <dialog id="dialog" class="drawer" aria-labelledby="title">
+    <header class="dialog-head">
+      <div>
+        <p class="eyebrow">Lead detail</p>
+        <h2 id="title"></h2>
+      </div>
+      <button id="close" class="ghost icon-button" type="button" aria-label="Close lead detail">Close</button>
+    </header>
+    <div id="problem" class="form-error" role="alert"></div>
+    <section id="detail" class="drawer-body"></section>
+  </dialog>
+
+  <dialog id="campaignDialog" class="modal" aria-labelledby="campaignDialogTitle">
+    <header class="dialog-head">
+      <div>
+        <p class="eyebrow">Campaign setup</p>
+        <h2 id="campaignDialogTitle">Start another campaign</h2>
+      </div>
+      <button id="closeCampaign" class="ghost icon-button" type="button" aria-label="Close campaign setup">Close</button>
+    </header>
+    <div class="modal-body">
+      <div id="campaignProblem" class="form-error" role="alert"></div>
+      <div class="campaign-layout">
+        <section class="campaign-create" aria-labelledby="campaignFormTitle">
+          <h3 id="campaignFormTitle">New campaign</h3>
+          <p class="hint">Create a sibling campaign in this profile. Your dashboard stays on the current workspace until you choose the new campaign.</p>
+          <form id="campaignForm" class="campaign-form">
+            <label>Campaign name
+              <input id="campaignNameInput" name="campaign" maxlength="63" required placeholder="spring-outreach" autocomplete="off" autocapitalize="none" spellcheck="false">
+              <small>Lowercase letters, numbers and hyphens. Spaces become hyphens.</small>
+            </label>
+            <label>What you sell
+              <textarea name="offer" rows="3" required placeholder="A short description of the offer"></textarea>
+            </label>
+            <label>Who it is for
+              <textarea name="target" rows="2" required placeholder="The teams or businesses you want to reach"></textarea>
+            </label>
+            <label>Buyer roles
+              <textarea name="buyers" rows="3" required placeholder="One role per line, for example:&#10;Head of Sales&#10;Operations manager"></textarea>
+              <small>One buyer role per line.</small>
+            </label>
+            <button type="submit" class="primary">Create campaign</button>
+          </form>
+          <div id="campaignSuccess" class="success-panel" hidden>
+            <p class="eyebrow">Campaign created</p>
+            <h3 id="createdCampaignName"></h3>
+            <p>Campaign created. Open it in this dashboard, or keep working in your current workspace.</p>
+            <div class="button-row">
+              <button id="openCreatedCampaign" type="button" class="primary">Open campaign</button>
+              <button id="newCampaignAgain" type="button" class="secondary">Create another</button>
+            </div>
+          </div>
+        </section>
+        <aside id="campaignList" class="campaign-list" aria-label="Campaigns in this profile"></aside>
+      </div>
+    </div>
   </dialog>
 </body>
 </html>

@@ -22,10 +22,12 @@ class ServerTests(unittest.TestCase):
         for headers,path,expected in [
             ({},'dashboard',403), (auth|{'Origin':'https://other.example'},'dashboard',403),
             (auth|{'Host':'other.example'},'dashboard',403), (auth,'lookup',404),
-            (auth,'init',404),(auth,'dashboard',200)
+            (auth,'init',404),(auth,'batch_lookup',404),(auth,'result',404),
+            ({},'create_campaign',403),(auth,'create_campaign',200),
+            (auth,'campaigns',200),(auth,'leads',200),(auth,'dashboard',200)
         ]:
             client.request('POST','/api/'+path,'{}',headers)
             response = client.getresponse()
             self.assertEqual(response.status,expected)
             json.loads(response.read())
-        self.assertEqual(calls,['dashboard'])
+        self.assertEqual(calls,['create_campaign','campaigns','leads','dashboard'])

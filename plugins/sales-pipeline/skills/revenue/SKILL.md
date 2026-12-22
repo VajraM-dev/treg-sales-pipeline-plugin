@@ -3,12 +3,12 @@ name: revenue
 description: Track INR targets, cash, direct costs, hours, royalties and separate artist bookings.
 ---
 
-Read `../../HARNESS.md` first for shared invocation, scope, privacy and safety rules. Resolve the plugin root two directories above this SKILL.md. Work with one confirmed profile, campaign, mode and USD budget; propose dry mode and $0 by default. Start a fresh session for a different profile and never read, scan or combine another profile's data. Dates are `YYYY-MM-DD` and months are `YYYY-MM` (local operating day).
+Read `../../HARNESS.md` first for shared invocation, scope, privacy and safety rules. These shared instructions work in Claude Code and Codex; guide the operator in plain language without requiring command syntax or JSON. Resolve the plugin root two directories above this SKILL.md. Always run unscoped `sales.py workspace` first and resolve plain-language names to a workspace ID yourself; never ask for slugs or scan files. Explicitly selecting or changing workspace in the same session is allowed; no fresh session is required, but keep reports per workspace/profile and never merge raw records. Default to dry mode and `$0` when mode or budget is unspecified. Paid research is supported, including music, when authorized per HARNESS.md. Dates are `YYYY-MM-DD` and months are `YYYY-MM` (local operating day).
 
-Run the scoped sales.py command from ../../HARNESS.md. Use targets, entry or revenue as ACTION with a JSON payload on stdin. Example for one monthly review
+Run the scoped sales.py command from ../../HARNESS.md with `--workspace-id ID` in place of `--profile` and `--campaign` (original syntax still works). Use `targets`, `entry` or `revenue` as ACTION with a JSON payload on stdin. Example for one monthly review
 
 ```sh
-python "<plugin-root>/sales.py" --profile personal --campaign team-training --mode dry --budget 0 revenue -
+python "<plugin-root>/sales.py" --workspace-id <id> --mode dry --budget 0 revenue -
 ```
 
 Amounts are exact decimal strings. Only live mode persists a target or entry. Use a stable key for each distinct financial event. Never use binary floating point for money.
@@ -29,7 +29,7 @@ Read one month:
 {"month":"2027-01"}
 ```
 
-Use nonnegative INR amounts and hours. Before launch, set targets for each profile separately. Research is free-only across profiles. Spend limits apply to reporting.
+Use nonnegative INR amounts and hours. Before launch, set targets for each workspace/profile separately. Research defaults to free unless an authorized paid plan and ceiling are approved; paid research is supported including music. Spend limits apply to reporting.
 
 ## Ledger entries
 
@@ -111,5 +111,5 @@ Store original currency and FX date on every entry. Do not infer a rate or date 
 2. Treat a settlement as paid only once with its payout date; if a pending royalty is settled, update it with the same key or statement reference so it remains one statement.
 3. Review contribution and contribution per hour before choosing where to invest time. With small samples, describe counts and uncertainty rather than over-reading a percentage.
 4. Keep bookings separate from music income and exclude bookings and promotional contacts from the forecast.
-5. Report each profile separately. For shared or cross-team reporting, produce anonymized per-profile aggregates only: no contact names, promoter names, emails, notes, private links or raw records. Never merge profiles into one total or read another profile's workspace.
-6. Stop if scope is ambiguous, a required agreement or field is missing, a release does not match the campaign, an entry would double count revenue, or a requested report crosses profiles.
+5. Report each profile separately. For shared or cross-team reporting, produce anonymized per-profile aggregates only: no contact names, promoter names, emails, notes, private links or raw records. Never merge profiles into one total or read a workspace the user did not explicitly select.
+6. Stop if scope is ambiguous, a required agreement or field is missing, a release does not match the workspace/campaign, an entry would double count revenue, or a requested report mixes workspaces without explicit selection.

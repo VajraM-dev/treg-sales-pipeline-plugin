@@ -89,4 +89,7 @@ if __name__ == "__main__":
     import sys
     with TemporaryDirectory() as tmp:
         sales.HOME = Path(tmp)
-        server.serve(seed(), launch='--open' in sys.argv)
+        seed()
+        directory = sales.workspace.Directory(sales.HOME,sales.run,sales.slug)
+        directory.select(sales.HOME,'demo','code-review')
+        server.serve(directory.execute, launch='--open' in sys.argv)
