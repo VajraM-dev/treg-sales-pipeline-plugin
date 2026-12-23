@@ -9,6 +9,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import workflow
+import priority
 
 
 TOOLS = {
@@ -100,12 +101,89 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def reconcile(ctx, rows):
-    """Recover missing verdicts only from an exact, completed lookup for the active team."""
+def _active_team():
     identity = _treg('whoami')
     if identity.get('registry') != 'https://treg.to':
         raise ValueError('Official registry required')
-    team = _text(identity.get('team'))
+    return _text(identity.get('team'))
+
+
+def _keys(ctx, team, operation, body):
+    return [_digest([ctx.profile,ctx.campaign,team,TOOLS[operation]+suffix,body,None])
+            for suffix in ('',':free')]
+
+
+def preview_emails(ctx, board):
+    """Join completed research for display only, after computing eligibility and priority."""
+    results = {}
+    for row in ctx.db.execute("""SELECT request_id,domain,operation,day,result FROM research
+            WHERE campaign=? AND operation IN ('email','verify') AND status='done'""", (ctx.campaign,)):
+        try:
+            output = json.loads(row['result'])['result']['output']
+        except (ValueError, TypeError, KeyError):
+            continue
+        if isinstance(output, dict):
+            results[row['request_id']] = (row, output)
+    if not any(row['operation']=='email' for row,_ in results.values()):
+        return
+    try:
+        team = _active_team()
+    except ValueError:
+        board['email_warning'] = 'Research addresses unavailable. Check your Treg login and team.'
+        return
+
+    def matches(operation, body):
+        for key in _keys(ctx, team, operation, body):
+            if key in results:
+                row, output = results[key]
+                if row['domain'] == domain and row['operation'] == operation:
+                    yield row['day'], output
+
+    matched = False
+    for account in board['accounts']:
+        domain = account['domain']
+        if account['temperature'] == 'blocked':
+            continue
+        for person in account.get('contacts', []):
+            name = person.get('contact', '')
+            names = {name, name.removeprefix('Dr. ')}
+            found = [out for n in names if n for _,out in matches('email',dict(domain=domain,full_name=n))]
+            if not found:
+                continue
+            matched = True
+            addresses = {o['email'].strip().lower() for o in found if isinstance(o.get('email'),str) and o['email'].strip()}
+            if len(addresses) != 1:
+                continue
+            email = addresses.pop()
+            try:
+                host = workflow.normalize_domain(email.partition('@')[2])
+                workflow.normalize_email(email, host)
+            except ValueError:
+                continue
+            if (person.get('email',email) != email or ctx.check(domain,email) != 'clear'
+                    or ctx.check(host,email) != 'clear'):
+                continue
+            preview = dict(email=email, status='Different domain' if host != domain else 'Unchecked')
+            checks = list(matches('verify',dict(email=email))) if host == domain else []
+            if checks:
+                labels = {'Provider valid' if o.get('status')=='valid' and o.get('valid') is True
+                          else 'Catch-all' if o.get('status')=='catch_all' else 'Review required'
+                          for _,o in checks}
+                preview.update(status=labels.pop() if len(labels)==1 else 'Conflicting checks',
+                               day=max(day for day,_ in checks))
+            person['research_email'] = preview
+            if preview['status'] == 'Provider valid' and not person.get('verification'):
+                candidate = dict(person, email=email, verification='valid', verified_date=preview['day'])
+                projected = priority.sales(ctx, dict(account, contacts=[*account['contacts'], candidate]))
+                if projected['priority_score'] > account['priority_score']:
+                    account['priority_if_confirmed'] = projected['priority_score']
+    if not matched and any(a.get('contacts') for a in board['accounts']):
+        board['email_warning'] = 'No exact research matches for these contacts and the active Treg team.'
+
+
+def reconcile(ctx, rows):
+    """Recover missing verdicts only from an exact, completed lookup for the active team."""
+    team = _active_team()
     changes = []
     for row in rows:
         domain = row['domain']
@@ -116,8 +194,7 @@ def reconcile(ctx, rows):
                 continue
             email = workflow.normalize_email(person['email'],domain)
             workflow.check(ctx,domain,email)
-            keys = [_digest([ctx.profile,ctx.campaign,team,TOOLS['verify']+suffix,{'email':email},None])
-                    for suffix in ('',':free')]
+            keys = _keys(ctx,team,'verify',{'email':email})
             matches = ctx.db.execute("""SELECT day,result,request_id FROM research
                 WHERE campaign=? AND domain=? AND operation='verify' AND status='done'
                 AND request_id IN (?,?) ORDER BY day DESC,rowid DESC""",

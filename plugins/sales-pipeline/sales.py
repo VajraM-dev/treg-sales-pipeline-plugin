@@ -196,7 +196,18 @@ def dashboard(ctx):
             for field, event in [('meetings', 'discovery held'), ('opportunities', 'opportunity'),
                                  ('proposals', 'proposal'), ('wins', 'won')]:
                 g[field] += int(event in achieved)
-    for row in ctx.db.execute('SELECT domain,charged_micro,status FROM research WHERE campaign=?', (ctx.campaign,)):
+    email_checks = Counter()
+    for row in ctx.db.execute("""SELECT domain,charged_micro,status,operation,
+            CASE WHEN operation='verify' THEN result END AS verdict
+            FROM research WHERE campaign=?""", (ctx.campaign,)):
+        if row['operation'] == 'verify' and row['status'] == 'done':
+            try:
+                output = json.loads(row['verdict'] or '{}')['result']['output']
+                status = output['status']
+                valid = status == 'valid' and output.get('valid') is True
+            except (ValueError, KeyError, TypeError):
+                status, valid = None, False
+            email_checks['valid' if valid else 'catch_all' if status == 'catch_all' else 'other'] += 1
         g = by_domain.get(row['domain']) or group('Unattributed', 'Discovery')
         key = (g['week'], g['signal_type'])
         spend_micro[key] = spend_micro.get(key, 0) + (row['charged_micro'] or 0)
@@ -226,7 +237,8 @@ def dashboard(ctx):
         f'Review replies individually before changing targeting ({sum(g["contacted"] for g in groups.values())} accounts contacted).')
     weekly = dict(groups=list(groups.values()), overdue=overdue, objections=dict(objections.most_common(3)), recommendation=recommendation)
     accounts.sort(key=lambda r: (r.get('status') != 'replied', r.get('next_date') or '9999', r['domain']))
-    return dict(profile=ctx.profile, campaign=ctx.campaign, today=today, config=ctx.config, accounts=accounts, weekly=weekly, pause=sorted(set(pause)))
+    return dict(profile=ctx.profile, campaign=ctx.campaign, today=today, config=ctx.config,
+                accounts=accounts, email_checks=email_checks, weekly=weekly, pause=sorted(set(pause)))
 
 
 def export(ctx):
@@ -340,6 +352,8 @@ def run(profile,campaign,mode,budget,action,data,*,home=None):
             result = export(ctx)
         elif action in ('weekly','dashboard','today'):
             result = dashboard(ctx)
+            if action == 'dashboard' and profile != 'music' and data.get('preview_emails') is True:
+                research.preview_emails(ctx, result)
             if profile=='music':
                 import music
                 result['outlets'] = music.queue(ctx,{})

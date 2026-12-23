@@ -158,6 +158,23 @@ Record discovery held, then opportunity, proposal and won. Use lost with `loss_r
 
 After each live change, read back the record with `lead` and the lists with `leads` (`{}`), and open the local CRM when the operator wants to inspect it. Empty arrays are valid; recover by checking workspace scope and ledger rather than repeating an uncertain lookup.
 
+## Email research preview
+
+The sales dashboard requests the preview automatically. To inspect the same snapshot through the CLI, pass `{"preview_emails":true}` on stdin to `python sales.py --workspace-id ID --mode dry --budget 0 dashboard -`.
+
+- `email_checks` counts completed verification requests across the campaign. Multiple checks can refer to one person.
+- `contacts[].research_email` contains a matching lookup address, its check status and the check day when available. The preview uses `treg whoami` to identify the active team and reads completed requests locally. It makes no paid lookups. A different domain stays flagged even when the provider returned an address.
+- `email_warning` explains when the team or matches could not be established. Check the selected campaign and Treg team before retrying. Missing preview data can also reflect ownership restrictions or conflicting addresses.
+- `priority_if_confirmed` appears when confirmation would raise the account's priority. Previewing an address leaves the saved contact, verification, score and stage unchanged.
+
+## Excel export
+
+In a sales workspace, choose **Leads → Export all to Excel**. The browser downloads `<campaign>-leads-<date>.xlsx` from the private local dashboard. The export reads a fresh snapshot of the selected campaign and includes all stages regardless of the current search or filter. Companies with no people get one row with empty contact fields.
+
+The **Leads** worksheet freezes the header and first two columns. Use its filters to narrow the list. Account scores repeat for each person, so count distinct companies when summarizing leads. CRM email and verification fields are separate from research addresses and provider checks. If the preview is unavailable, those research columns may be blank.
+
+Store the workbook outside the repository. It can contain restricted records and unconfirmed addresses. Use the separate CSV workflow below for a reviewed HubSpot import.
+
 ## HubSpot import
 
 Run `export` with no input. It writes a UTF-8 contact CSV to stdout for valid, unsuppressed contacts with clear ownership. Choose a new private filename. In PowerShell use UTF-8 output, for example:

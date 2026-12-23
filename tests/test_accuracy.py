@@ -3,6 +3,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
@@ -72,7 +73,7 @@ class DashboardAccuracyTests(unittest.TestCase):
             )
         return record
 
-    def add_research(self, domain="", charged_micro=None, status="done"):
+    def add_research(self, domain="", charged_micro=None, status="done", verdict=None):
         self.research_counter += 1
         request_id = f"synthetic-request-{self.research_counter}"
         with closing(sqlite3.connect(self.db_path)) as db, db:
@@ -82,15 +83,52 @@ class DashboardAccuracyTests(unittest.TestCase):
                     CAMPAIGN,
                     request_id,
                     domain,
-                    "discover" if not domain else "buyer",
+                    "verify" if verdict else ("buyer" if domain else "discover"),
                     "treg.people.search:free",
                     charged_micro,
                     date.today().isoformat(),
                     status,
-                    None,
+                    verdict,
                     None,
                 ),
             )
+
+    def test_provider_checks_are_separate_from_saved_contacts(self):
+        self.save_record("alpha.example", contacts=[])
+        for status in ("valid", "catch_all", "invalid"):
+            self.add_research("alpha.example", verdict=json.dumps(
+                {"result": {"output": {"valid": status == "valid", "status": status}}}))
+        self.add_research("alpha.example", verdict="bad data")
+        self.add_research("alpha.example", verdict="{}", status="pending")
+        board = self.act("dashboard")
+        self.assertEqual(board["email_checks"], {"valid": 1, "catch_all": 1, "other": 2})
+        self.assertEqual(board["accounts"][0]["contacts"], [])
+
+    def test_research_preview_is_scoped_and_never_saves_or_promotes(self):
+        domain = "alpha.example"
+        email = "sam@alpha.example"
+        person = dict(contact="Sam Lee", role="Director", source_url="https://alpha.example/team")
+        self.save_record(domain, status="archived", archive_reason="Score below 50",
+                         scores=dict(fit=15, activity=0, problem=0, offer=7.5, role=10), contacts=[person])
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            for op, body, output in [
+                ("email", dict(domain=domain,full_name="Sam Lee"), dict(email=email)),
+                ("verify", dict(email=email), dict(valid=True,status="valid")),
+            ]:
+                provider = sales.research.TOOLS[op]
+                key = sales.research._digest([PROFILE,CAMPAIGN,"team",provider,body,None])
+                db.execute("INSERT INTO research VALUES (?,?,?,?,?,?,?,?,?,?)",
+                           (CAMPAIGN,key,domain,op,provider,0,date.today().isoformat(),"done",
+                            json.dumps({"result":{"output":output}}),None))
+        def preview(team):
+            with patch.object(sales.research, "_active_team", return_value=team):
+                return self.act("dashboard", {"preview_emails":True})["accounts"][0]
+        row = preview("team")
+        self.assertEqual(row["contacts"][0]["research_email"]["email"],email)
+        self.assertEqual((row["priority_score"],row["priority_if_confirmed"]),(32.5,42.5))
+        self.assertFalse(row["can_qualify"])
+        self.assertEqual(preview("other")["contacts"],[person])
+        self.assertEqual(self.act("leads")[0]["contacts"],[person])
 
     @staticmethod
     def groups_by_key(board):
@@ -158,7 +196,7 @@ class DashboardAccuracyTests(unittest.TestCase):
         board = self.act("dashboard")
         self.assertEqual(
             set(board),
-            {"profile", "campaign", "today", "config", "accounts", "weekly", "pause"},
+            {"profile", "campaign", "today", "config", "accounts", "email_checks", "weekly", "pause"},
         )
         self.assertEqual(
             set(board["weekly"]),

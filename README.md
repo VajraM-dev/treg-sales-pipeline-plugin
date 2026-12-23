@@ -10,6 +10,16 @@ Use `workspace` to list available campaigns and counts without reading contact d
 
 ![Workspace overview showing three fictional campaigns](crm-preview.png)
 
+## Review leads and export to Excel
+
+Choose a sales campaign and open **Leads**. The lead count tracks companies. Each person gets a row, so one company may appear several times. Companies without a contact still appear. Search by company, person, role, email or check result.
+
+**Research only** marks an address from a completed lookup. **Provider valid** describes the provider's result. You still need to review the person's role and confirm the address before saving it as verified. Catch-all results and addresses on a different domain need further review. If research addresses are missing, check the Treg login and active team, then refresh.
+
+Choose **Export all to Excel** to download the entire selected campaign, including archived and blocked accounts. Search and filters only affect the screen. The workbook separates CRM emails from research addresses and includes check results, scores, evidence, sources and next actions. Keep it private and outside the repository. See the [Excel export reference](plugins/sales-pipeline/REFERENCE.md#excel-export) for details.
+
+These features are available when running the current source. The v1.4.1 Windows executable predates them.
+
 ## Run your first campaign
 
 After installation, select Sales Pipeline in a fresh session and try this prompt.
@@ -27,6 +37,8 @@ For example, after setting up the campaign and confirming the Treg team, try thi
 ## How to read lead scores
 
 In **Leads**, filter by temperature and open a record to see why it ranked there and what to check next. The original evidence score determines the initial stage. Research priority changes as you find contacts and as evidence ages. An archived account can become Warm while it still needs qualification.
+
+**Priority if confirmed** shows how a recent valid provider check could change the company's research priority. The email bonus counts once per company. The preview leaves the saved evidence, qualification and outreach permissions unchanged. If five or more companies share the same breakdown, compare their sources and review each score before expanding the search.
 
 - **Hot** indicates an active buying conversation or a strong match with recent evidence of need.
 - **Warm** identifies a promising account that needs more research. A verified email alone cannot establish demand.

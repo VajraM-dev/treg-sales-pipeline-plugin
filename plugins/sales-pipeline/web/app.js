@@ -76,11 +76,13 @@ async function api(action, data = {}) {
   } else {
     delete payload.workspace_id;
   }
+  if (action === 'dashboard') payload.preview_emails = true;
   const response = await fetch('/api/' + action, {
     method: 'POST',
     headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + token},
     body: JSON.stringify(payload),
   });
+  if (action === 'excel' && response.ok) return response.blob();
   let result = {};
   try {
     result = await response.json();
@@ -167,6 +169,8 @@ function priorityCell(item) {
   if (!temp && !reason && !action) return '<span class="muted">—</span>';
   return '<div class="priority-cell">' +
     (temp ? '<div class="priority-head">' + temp + '</div>' : '') +
+    (item.priority_if_confirmed ? '<small class="cell-note"><b>' + esc(item.priority_if_confirmed) +
+      ' if email confirmed</b></small>' : '') +
     (reason ? '<small class="cell-note priority-reason">' + esc(reason) + '</small>' : '') +
     (action ? '<small class="cell-note priority-action"><b>Next step:</b> ' + esc(action) + '</small>' : '') +
     '</div>';
@@ -851,6 +855,28 @@ function actionRank(account) {
   return 6;
 }
 
+function scoreNotice(rows) {
+  const scores = rows[0]?.scores;
+  if (rows.length < 5 || !Object.keys(weights).every(key =>
+    Number.isFinite(scores?.[key]) && rows.every(row => row.scores?.[key] === scores[key]))) return '';
+  return '<p class="hint"><strong>All ' + rows.length + ' companies share the same evidence breakdown.</strong> ' +
+    Object.keys(weights).map(key => pretty(key) + ' ' + scores[key] + '/' + weights[key]).join(' · ') +
+    '. Review the sources individually. Email confirmation affects research priority only.</p>';
+}
+
+function emailCell(person) {
+  if (person.email) return esc(person.email);
+  return person.research_email ? esc(person.research_email.email) +
+    '<small class="cell-note">Research only</small>' : 'No address on file';
+}
+
+function checkCell(person) {
+  const preview = person.research_email;
+  const day = person.verification ? person.verified_date : preview?.day;
+  const label = person.verification ? verificationBadge(person.verification) : esc(preview?.status || 'No saved check');
+  return label + (day ? '<small class="cell-note">' + esc(day) + '</small>' : '');
+}
+
 function renderSalesHome() {
   const rows = currentLeads();
   const replies = rows.filter(replyWaiting).length;
@@ -921,11 +947,33 @@ function renderSalesHome() {
   }
   html += '</section>';
 
-  if (rows.length) {
-    html += '<section class="panel"><div class="panel-head"><div><p class="eyebrow">Workspace</p><h2>' + rows.length + ' total ' + (rows.length === 1 ? 'lead' : 'leads') + '</h2>' +
-      '<p class="hint">Archived and closed accounts stay visible in Leads so nothing is silently lost.</p></div>' +
-      '<button type="button" class="secondary" data-go-view="leads">Open Leads</button></div></section>';
+  const people = rows.flatMap(contactsOf);
+  const checks = db.email_checks || {};
+  if (rows.length || Object.keys(checks).length) {
+    html += '<section class="panel"><h2>Campaign research</h2><p>' +
+      rows.length + ' companies · ' + people.length + ' contacts · ' +
+      people.filter(person => person.email).length + ' saved work emails</p>';
+    if (Object.keys(checks).length) {
+      html += '<p class="hint">Past provider checks · ' + esc(checks.valid || 0) + ' valid · ' +
+        esc(checks.catch_all || 0) + ' catch-all · ' + esc(checks.other || 0) +
+        ' other. Checks can repeat and do not authorize outreach.</p>';
+    }
+    const research = rows.filter(row => ['hot', 'warm'].includes(temperatureOf(row)) &&
+      ['archived', 'monitor', 'researched'].includes(row.status))
+      .sort((a, b) => temperatureRank(a) - temperatureRank(b) || b.priority_score - a.priority_score);
+    if (research.length) {
+      html += scoreNotice(research);
+      html += table(['Company', 'Saved contacts', 'Evidence', 'Research priority'], research.map(row => [
+        link(row) + '<br>' + accountStatusBadge(row),
+        contactsOf(row).map(person => '<strong>' + esc(person.contact) + '</strong> ' + esc(person.role) +
+          (person.email || person.research_email ? '<small class="cell-note">' + emailCell(person) + ' · ' + checkCell(person) + '</small>' : '')).join('<br>') || 'No contacts saved',
+        esc(row.score) + '/100 · ' + esc(row.fact),
+        priorityCell(row),
+      ]), {caption: 'Hot and warm companies for further research'});
+    }
+    html += '</section>';
   }
+
   page.innerHTML = html;
 }
 
@@ -1020,9 +1068,13 @@ function leadRank(account) {
   return 5;
 }
 
+function searchableContactText(item) {
+  return [item.contact, item.role, item.email, item.research_email?.email, item.research_email?.status,
+    item.verification, item.verified_date, item.source_url].join(' ').toLowerCase();
+}
+
 function searchableLeadText(account) {
-  const contacts = contactsOf(account).map(item =>
-    [item.contact, item.role, item.email, item.verification, item.verified_date, item.source_url].join(' ')).join(' ');
+  const contacts = contactsOf(account).map(searchableContactText).join(' ');
   return [
     account.domain, account.status, account.owner, account.next_action,
     account.fact, account.hypothesis, account.source_url, account.archive_reason,
@@ -1062,36 +1114,26 @@ function renderLeadTable() {
       '</div>';
     return;
   }
-  const tableRows = rows.map(account => {
+  const query = leadSearch.trim().toLowerCase();
+  const tableRows = rows.flatMap(account => {
     const contacts = contactsOf(account);
-    const query = leadSearch.trim().toLowerCase();
-    const primary = contacts.find(person => query && [
-      person.contact, person.role, person.email, person.verification, person.verified_date, person.source_url,
-    ].join(' ').toLowerCase().includes(query)) || contacts[0] || {};
+    const matching = query ? contacts.filter(person => searchableContactText(person).includes(query)) : [];
     const reason = blockReason(account);
     const due = account.next_date
       ? '<small class="cell-note' + (isOverdue(account) ? ' date-overdue' : '') + '">Due ' + esc(account.next_date) + '</small>'
       : '';
     const nextAction = '<span class="next-action-cell">' + esc(account.next_action || priorityAction(account) || '—') + due + '</span>';
-    let verification = '<span class="muted">—</span>';
-    if (primary.verification) {
-      verification = verificationBadge(primary.verification);
-      const checked = primary.verified_date ? 'Checked ' + primary.verified_date : 'Verification date not recorded';
-      verification += '<small class="cell-note">' + esc(checked) + '</small>';
-    }
-    const contactName = primary.contact || (primary.email ? 'Contact name missing' : 'Research needed');
-    const roleNote = primary.role || '';
     const company = '<div class="company-cell">' + link(account) + accountStatusBadge(account) + '</div>';
     const why = reason ? '<span class="reason-tag">' + esc(reason) + '</span>' : '';
-    return [
+    const visible = matching.length ? matching : contacts;
+    return (visible.length ? visible : [{}]).map(person => [
       company,
       priorityCell({...account, priority_action:''}),
-      esc(contactName) + '<small class="cell-note">' + esc(roleNote) +
-        (contacts.length > 1 ? (roleNote ? ' · ' : '') + contacts.length + ' contacts' : '') + '</small>',
-      '<span class="email-cell">' + esc(primary.email || '—') + '</span>',
-      verification,
+      esc(person.contact || 'Research needed') + '<small class="cell-note">' + esc(person.role) + '</small>',
+      '<span class="email-cell">' + emailCell(person) + '</span>',
+      checkCell(person),
       nextAction + why,
-    ];
+    ]);
   });
   wrap.innerHTML = table(['Company', 'Research priority', 'Contact & role', 'Work email', 'Email check', 'Next action'], tableRows, {
     className: 'leads-table',
@@ -1101,6 +1143,7 @@ function renderLeadTable() {
 
 function renderLeads() {
   const all = currentLeads();
+  const people = all.flatMap(contactsOf);
   const blocked = all.filter(account => leadMatchesFilter(account,'blocked')).length;
   const inactive = all.filter(account => isTerminal(account) && !leadMatchesFilter(account,'blocked')).length;
   const open = all.length - inactive - blocked;
@@ -1109,12 +1152,16 @@ function renderLeads() {
   page.innerHTML =
     '<section class="panel" aria-labelledby="leadsTitle">' +
     '<div class="panel-head leads-toolbar"><div><h2 id="leadsTitle">All leads <span class="count-pill">' + all.length + '</span></h2>' +
-    '<p class="hint">' + open + ' open · ' + blocked + ' blocked · ' + inactive + ' archived, closed or handed off</p></div>' +
+    '<p class="hint">' + people.length + ' contacts · ' + people.filter(p => p.email || p.research_email).length +
+    ' with addresses · ' + open + ' open · ' + blocked + ' blocked · ' + inactive + ' archived, closed or handed off</p></div>' +
     '<div class="toolbar-controls">' +
     '<label><span class="sr-only">Search leads</span><input id="leadSearch" type="search" placeholder="Search company, person, email…" value="' + esc(leadSearch) + '"></label>' +
     '<label><span class="sr-only">Filter leads</span><select id="leadFilter">' + options + '</select></label>' +
     '<span id="leadCount" class="result-count" aria-live="polite"></span>' +
-    '</div></div><div id="leadTable"></div></section>';
+    '<button type="button" class="secondary small" id="exportExcel"' + (all.length ? '' : ' disabled') + '>Export all to Excel</button>' +
+    '</div></div>' + scoreNotice(all) +
+    (db.email_warning ? '<p class="hint">' + esc(db.email_warning) + '</p>' : '') +
+    '<div id="leadTable"></div></section>';
   renderLeadTable();
 }
 
@@ -1333,9 +1380,8 @@ function show(domain) {
       verificationBadge(contact.verification) + '</div>' +
       '<dl class="facts">' +
       '<div><dt>Role</dt><dd>' + esc(contact.role || '—') + '</dd></div>' +
-      '<div><dt>Work email</dt><dd class="break">' + esc(contact.email || '—') + '</dd></div>' +
-      '<div><dt>Verification</dt><dd>' + esc(pretty(contact.verification) || '—') +
-      (contact.verified_date ? ' · ' + esc(contact.verified_date) : '') + '</dd></div>' +
+      '<div><dt>Work email</dt><dd class="break">' + emailCell(contact) + '</dd></div>' +
+      '<div><dt>Verification</dt><dd>' + checkCell(contact) + '</dd></div>' +
       '<div><dt>Source</dt><dd class="break">' + esc(contact.source_url || '—') + '</dd></div>' +
       '</dl></article>').join('');
   } else {
@@ -1636,7 +1682,25 @@ page.addEventListener('change', event => {
   }
 });
 
-page.addEventListener('click', event => {
+page.addEventListener('click', async event => {
+  const download = event.target.closest('#exportExcel');
+  if (download) {
+    const filename = db.campaign + '-leads-' + db.today + '.xlsx';
+    download.disabled = true;
+    try {
+      const file = await api('excel');
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(file);
+      link.download = filename;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    } catch (error) {
+      $('#error').textContent = error.message;
+    } finally {
+      download.disabled = false;
+    }
+    return;
+  }
   const selectWorkspaceButton = event.target.closest('[data-select-workspace]');
   if (selectWorkspaceButton) {
     const workspace = findWorkspace(selectWorkspaceButton.dataset.selectWorkspace);

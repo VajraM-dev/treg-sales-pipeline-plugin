@@ -6,6 +6,7 @@ import secrets
 import sqlite3
 import time
 import webbrowser
+import excel
 
 from sales import ACTIONS
 
@@ -28,7 +29,7 @@ def make_server(execute):
             if mime=='application/json':
                 data = json.dumps(data).encode()
             self.send_response(status)
-            self.send_header('Content-Type',mime+'; charset=utf-8')
+            self.send_header('Content-Type',mime if mime == excel.MIME else mime+'; charset=utf-8')
             self.send_header('Content-Length',str(len(data)))
             self.send_header('Cache-Control','no-store')
             self.send_header('X-Content-Type-Options','nosniff')
@@ -57,7 +58,7 @@ def make_server(execute):
                 not secrets.compare_digest(self.headers.get('Authorization','').encode(),b'Bearer '+token.encode())):
                 return self.respond(403,{'error':'Reopen the private CRM link.'})
             action = self.path.removeprefix('/api/')
-            if self.path != '/api/'+action or action not in ACTIONS | {'workspace','configure','dashboard','campaigns','create_campaign','leads'}:
+            if self.path != '/api/'+action or action not in ACTIONS | {'workspace','configure','dashboard','campaigns','create_campaign','leads','excel'}:
                 return self.respond(404,{'error':'Unknown action'})
             httpd.last_use = time.monotonic()
             try:
@@ -66,6 +67,9 @@ def make_server(execute):
                 data = json.loads(body)
                 if action=='configure' and (not isinstance(data,dict) or set(data)-{'workspace_id','owner','sender','signature','offer','calendar'}):
                     raise ValueError('Use the setup skill for proof and campaign changes')
+                if action == 'excel':
+                    board = execute('dashboard', {'workspace_id':data['workspace_id'], 'preview_emails':True})
+                    return self.respond(200,excel.workbook(board),excel.MIME)
                 result = execute(action,data)
             except ValueError as exc:
                 return self.respond(400,{'error':str(exc)})
