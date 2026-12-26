@@ -1,1 +1,2516 @@
 //! Every command. Each one calls one service function.
+
+use std::ffi::OsStr;
+use std::io::{self, IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command as Process;
+use std::time::{Duration, Instant};
+
+use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap_complete::{Shell, generate};
+use jiff::civil::Date;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::json;
+
+use super::menu::{self, Item};
+use super::output::{Output, table};
+use crate::error::{Error, Kind, Result};
+use crate::model::{
+    BudgetView, CampaignState, ContactFilter, Detail, Fit, MessageView, NewBet, NewContact,
+    NewProfile, NewRequest, NewRoute, ProfileKind, ReplyKind, RequestAction, RequestView,
+    RouteKind, Status,
+};
+use crate::store::{self, Store};
+use crate::treg::Treg;
+use crate::{demo, export, import, recipes, service, treg, web};
+
+#[derive(Parser)]
+#[command(
+    name = "pipeline",
+    version,
+    about = "Find the right people to contact, follow up, and learn what leads to conversations.",
+    after_help = "Example:\n  pipeline today --json"
+)]
+pub struct Cli {
+    /// Print one JSON result instead of text.
+    #[arg(long, global = true)]
+    pub json: bool,
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+pub enum Command {
+    #[command(
+        about = "Start the dashboard and open the browser",
+        after_help = "Example:\n  pipeline open --demo"
+    )]
+    Open {
+        /// Use invented data in a temporary database.
+        #[arg(long)]
+        demo: bool,
+    },
+    #[command(
+        about = "List who to contact today, and why",
+        after_help = "Example:\n  pipeline today"
+    )]
+    Today,
+    #[command(
+        about = "Summarise the profile, waiting work and next step",
+        after_help = "Example:\n  pipeline status --json"
+    )]
+    Status,
+    #[command(
+        about = "Create, show, list, change or switch profiles",
+        after_help = "Example:\n  pipeline profile show"
+    )]
+    Profile {
+        #[command(subcommand)]
+        command: Option<ProfileCommand>,
+    },
+    #[command(
+        about = "Create, show, list or change bets",
+        after_help = "Example:\n  pipeline bet list"
+    )]
+    Bet {
+        #[command(subcommand)]
+        command: Option<BetCommand>,
+    },
+    #[command(
+        about = "Search, show, add, edit or remove contacts",
+        after_help = "Example:\n  pipeline contact search"
+    )]
+    Contact {
+        #[command(subcommand)]
+        command: Option<ContactCommand>,
+    },
+    #[command(
+        about = "Change a lead's status, reply, snooze, close or fit",
+        after_help = "Example:\n  pipeline lead status 1 ready"
+    )]
+    Lead {
+        #[command(subcommand)]
+        command: LeadCommand,
+    },
+    #[command(
+        about = "Save, show or mark a message as sent",
+        after_help = "Example:\n  pipeline message save 1 --file draft.txt"
+    )]
+    Message {
+        #[command(subcommand)]
+        command: MessageCommand,
+    },
+    #[command(
+        about = "Estimate or run a research recipe",
+        after_help = "Example:\n  pipeline research estimate find_people --bet 1 --rows 5"
+    )]
+    Research {
+        #[command(subcommand)]
+        command: ResearchCommand,
+    },
+    #[command(
+        about = "Show or approve budgets",
+        after_help = "Example:\n  pipeline budget approve 1 3.00 --user-said 'Approve $3 for this bet.'"
+    )]
+    Budget {
+        #[command(subcommand)]
+        command: Option<BudgetCommand>,
+    },
+    #[command(
+        about = "Wait for and print a browser request",
+        after_help = "Example:\n  pipeline listen --wait 300"
+    )]
+    Listen {
+        /// Seconds to wait for a request.
+        #[arg(long, default_value_t = 1500)]
+        wait: u64,
+    },
+    #[command(
+        about = "Add or finish browser requests",
+        after_help = "Example:\n  pipeline request finish 1 --result \"Done\""
+    )]
+    Request {
+        #[command(subcommand)]
+        command: RequestCommand,
+    },
+    #[command(
+        about = "Bring in data from version 1.x",
+        after_help = "Example:\n  pipeline import --from /path/to/old-data --yes"
+    )]
+    Import {
+        /// The old data folder to read.
+        #[arg(long)]
+        from: PathBuf,
+        /// Write the changes without a confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
+    #[command(
+        about = "Write the current profile to an Excel file",
+        after_help = "Example:\n  pipeline export --out leads.xlsx"
+    )]
+    Export {
+        /// Where to write the workbook.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Where to write the workbook.
+        path: Option<PathBuf>,
+    },
+    #[command(
+        about = "Reverse the last change",
+        after_help = "Example:\n  pipeline undo"
+    )]
+    Undo,
+    #[command(
+        about = "Check the installation, database, browser, port and treg",
+        after_help = "Example:\n  pipeline doctor"
+    )]
+    Doctor,
+    #[command(
+        about = "Install the newest version",
+        after_help = "Example:\n  pipeline update"
+    )]
+    Update,
+    #[command(
+        about = "Generate shell completion instructions",
+        after_help = "Example:\n  pipeline completions bash"
+    )]
+    Completions {
+        /// The shell to print completions for.
+        shell: Shell,
+    },
+    #[command(
+        about = "Remove the program, keeping data unless deleted",
+        after_help = "Example:\n  pipeline uninstall"
+    )]
+    Uninstall {
+        /// Also delete all saved profiles and contacts.
+        #[arg(long)]
+        delete_data: bool,
+        /// Confirm deleting data without a terminal.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ProfileCommand {
+    #[command(
+        about = "List all profiles",
+        after_help = "Example:\n  pipeline profile list"
+    )]
+    List,
+    #[command(
+        about = "Show one profile",
+        after_help = "Example:\n  pipeline profile show 1"
+    )]
+    Show { id: Option<i64> },
+    #[command(
+        about = "Create a profile",
+        after_help = "Example:\n  pipeline profile create --name \"My agency\" --kind agency"
+    )]
+    Create(NewProfileArgs),
+    #[command(
+        about = "Replace a profile's details",
+        after_help = "Example:\n  pipeline profile update 1 --name \"My agency\" --kind agency"
+    )]
+    Update {
+        id: i64,
+        #[command(flatten)]
+        new: NewProfileArgs,
+    },
+    #[command(
+        about = "Make a profile the current one",
+        after_help = "Example:\n  pipeline profile switch 1"
+    )]
+    Switch { id: i64 },
+}
+
+#[derive(Args)]
+pub struct NewProfileArgs {
+    /// Read a JSON object from this path, or - for standard input.
+    #[arg(long)]
+    file: Option<String>,
+    #[arg(long)]
+    name: Option<String>,
+    #[arg(long)]
+    kind: Option<ProfileKind>,
+    #[arg(long = "sender-name")]
+    sender_name: Option<String>,
+    #[arg(long)]
+    signature: Option<String>,
+    #[arg(long = "postal-address")]
+    postal_address: Option<String>,
+    #[arg(long = "weekly-target")]
+    weekly_target: Option<u32>,
+    #[arg(long = "calendar-url")]
+    calendar_url: Option<String>,
+}
+
+impl NewProfileArgs {
+    fn into_new(self) -> Result<NewProfile> {
+        if let Some(path) = self.file {
+            return read_json(&path);
+        }
+        let name = required(self.name, "--name")?;
+        let kind = self
+            .kind
+            .ok_or_else(|| usage("Choose a profile kind with --kind agency or --kind label."))?;
+        Ok(NewProfile {
+            name,
+            kind,
+            sender_name: self.sender_name.unwrap_or_default(),
+            signature: self.signature.unwrap_or_default(),
+            postal_address: self.postal_address.unwrap_or_default(),
+            weekly_target: self.weekly_target,
+            calendar_url: self.calendar_url,
+        })
+    }
+}
+
+#[derive(Subcommand)]
+pub enum BetCommand {
+    #[command(
+        about = "List bets and opportunities",
+        after_help = "Example:\n  pipeline bet list"
+    )]
+    List,
+    #[command(about = "Show one bet", after_help = "Example:\n  pipeline bet show 1")]
+    Show { bet: String },
+    #[command(
+        about = "Create a suggested bet",
+        after_help = "Example:\n  pipeline bet create --title \"Orders\" --buyer \"Head of operations\" --country Ireland"
+    )]
+    Create(BetArgs),
+    #[command(
+        about = "Start a bet with an approved budget",
+        after_help = "Example:\n  pipeline bet start 1"
+    )]
+    Start { bet: String },
+    #[command(
+        about = "Stop a running bet",
+        after_help = "Example:\n  pipeline bet stop 1"
+    )]
+    Stop { bet: String },
+    #[command(
+        about = "Set a bet's state",
+        after_help = "Example:\n  pipeline bet state 1 running"
+    )]
+    State { bet: String, state: CampaignState },
+    #[command(
+        about = "Add an opportunity",
+        after_help = "Example:\n  pipeline bet opportunity --text \"New depot\" --url https://sample.example/news --date 2027-01-12"
+    )]
+    Opportunity {
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long)]
+        file: Option<String>,
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        date: String,
+    },
+}
+
+#[derive(Args)]
+pub struct BetArgs {
+    /// Read a JSON object from this path, or - for standard input.
+    #[arg(long)]
+    file: Option<String>,
+    #[arg(long)]
+    title: Option<String>,
+    #[arg(long)]
+    segment: Option<String>,
+    #[arg(long)]
+    problem: Option<String>,
+    #[arg(long)]
+    buyer: Option<String>,
+    #[arg(long)]
+    offer: Option<String>,
+    #[arg(long)]
+    proof: Option<String>,
+    #[arg(long = "country")]
+    countries: Vec<String>,
+    #[arg(long)]
+    evidence: Option<String>,
+}
+
+impl BetArgs {
+    fn into_new(self) -> Result<NewBet> {
+        if let Some(path) = self.file {
+            return read_json(&path);
+        }
+        Ok(NewBet {
+            title: required(self.title, "--title")?,
+            segment: self.segment.unwrap_or_default(),
+            problem: self.problem.unwrap_or_default(),
+            buyer: self.buyer.unwrap_or_default(),
+            offer: self.offer.unwrap_or_default(),
+            proof: self.proof.unwrap_or_default(),
+            countries: self.countries,
+            evidence: self.evidence.unwrap_or_default(),
+        })
+    }
+}
+
+#[derive(Subcommand)]
+pub enum ContactCommand {
+    #[command(
+        about = "List or search contacts",
+        after_help = "Example:\n  pipeline contact list --query director"
+    )]
+    List {
+        #[arg(short, long, default_value = "")]
+        query: String,
+        #[arg(long, default_value = "all")]
+        filter: ContactFilter,
+        #[arg(long, default_value_t = 1)]
+        page: u32,
+    },
+    #[command(
+        about = "Search contacts",
+        after_help = "Example:\n  pipeline contact search director"
+    )]
+    Search {
+        #[arg(default_value = "")]
+        query: String,
+        #[arg(long, default_value = "all")]
+        filter: ContactFilter,
+        #[arg(long, default_value_t = 1)]
+        page: u32,
+    },
+    #[command(
+        about = "Show one contact and their history",
+        after_help = "Example:\n  pipeline contact show 1"
+    )]
+    Show { person: i64 },
+    #[command(
+        about = "Add or update a contact",
+        after_help = "Example:\n  pipeline contact add --name \"Sam Lee\" --email sam@sample.example --source-label \"Team page\" --source-url https://sample.example/team"
+    )]
+    Add(ContactArgs),
+    #[command(
+        about = "Update a known contact",
+        after_help = "Example:\n  pipeline contact edit --file contact.json"
+    )]
+    Edit(ContactArgs),
+    #[command(
+        about = "Delete a contact and their history",
+        after_help = "Example:\n  pipeline contact delete 1 --yes"
+    )]
+    Delete {
+        person: i64,
+        #[arg(long)]
+        yes: bool,
+    },
+    #[command(
+        about = "Record an opt-out",
+        after_help = "Example:\n  pipeline contact optout 1"
+    )]
+    Optout { person: i64 },
+    #[command(
+        about = "Record a bounced address",
+        after_help = "Example:\n  pipeline contact bounce 1 sam@sample.example"
+    )]
+    Bounce { person: i64, email: String },
+    #[command(
+        about = "Correct an opt-out with a reason",
+        after_help = "Example:\n  pipeline contact correct-optout 1 \"They asked us to write again.\""
+    )]
+    CorrectOptout { person: i64, reason: String },
+    #[command(
+        about = "Use a contact in a bet",
+        after_help = "Example:\n  pipeline contact use 1 1"
+    )]
+    Use { person: i64, bet: String },
+}
+
+#[derive(Args)]
+pub struct ContactArgs {
+    /// Read a JSON object from this path, or - for standard input.
+    #[arg(long)]
+    file: Option<String>,
+    #[arg(long)]
+    name: Option<String>,
+    #[arg(long)]
+    role: Option<String>,
+    #[arg(long)]
+    city: Option<String>,
+    #[arg(long)]
+    country: Option<String>,
+    #[arg(long)]
+    company: Option<String>,
+    #[arg(long)]
+    domain: Option<String>,
+    #[arg(long)]
+    industry: Option<String>,
+    #[arg(long)]
+    size: Option<String>,
+    #[arg(long = "email")]
+    emails: Vec<String>,
+    #[arg(long = "consent-source")]
+    consent_source: Option<String>,
+    #[arg(long = "consent-on")]
+    consent_on: Option<String>,
+    #[arg(long = "source-label")]
+    source_label: Option<String>,
+    #[arg(long = "source-url")]
+    source_url: Option<String>,
+    #[arg(long = "found-on")]
+    found_on: Option<String>,
+}
+
+impl ContactArgs {
+    fn into_new(self) -> Result<NewContact> {
+        if let Some(path) = self.file {
+            return read_json(&path);
+        }
+        let consent_on = match self.consent_on {
+            Some(value) => Some(parse_date(&value)?),
+            None => None,
+        };
+        let routes = self
+            .emails
+            .into_iter()
+            .map(|value| NewRoute {
+                kind: RouteKind::Email,
+                value,
+                checked: None,
+                consent_source: self.consent_source.clone(),
+                consent_on,
+            })
+            .collect();
+        let found_on = match self.found_on {
+            Some(value) => parse_date(&value)?,
+            None => crate::today(),
+        };
+        Ok(NewContact {
+            name: required(self.name, "--name")?,
+            role: self.role.unwrap_or_default(),
+            city: self.city.unwrap_or_default(),
+            country: self.country.unwrap_or_default(),
+            company: self.company.unwrap_or_default(),
+            domain: self.domain,
+            industry: self.industry.unwrap_or_default(),
+            size: self.size.unwrap_or_default(),
+            routes,
+            signals: Vec::new(),
+            source_label: self.source_label.unwrap_or_default(),
+            source_url: self.source_url.unwrap_or_default(),
+            found_on,
+        })
+    }
+}
+
+#[derive(Subcommand)]
+pub enum LeadCommand {
+    #[command(
+        about = "Move a lead to a status",
+        after_help = "Example:\n  pipeline lead status 1 ready"
+    )]
+    Status {
+        lead: i64,
+        to: Status,
+        /// The detail as JSON, such as {"type":"none"}.
+        #[arg(long)]
+        detail: Option<String>,
+    },
+    #[command(
+        about = "Log a reply",
+        after_help = "Example:\n  pipeline lead reply 1 interested --text \"Send a proposal.\""
+    )]
+    Reply {
+        lead: i64,
+        kind: ReplyKind,
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long)]
+        file: Option<String>,
+        #[arg(long)]
+        until: Option<String>,
+    },
+    #[command(
+        about = "Snooze a lead",
+        after_help = "Example:\n  pipeline lead snooze 1 --until 2027-02-01"
+    )]
+    Snooze {
+        lead: i64,
+        #[arg(long)]
+        until: Option<String>,
+    },
+    #[command(
+        about = "Close a lead",
+        after_help = "Example:\n  pipeline lead close 1 --reason \"Chose a competitor\""
+    )]
+    Close {
+        lead: i64,
+        #[arg(long)]
+        reason: Option<String>,
+        /// The deal amount in the currency, such as 1200.00.
+        #[arg(long)]
+        won: Option<String>,
+        #[arg(long)]
+        currency: Option<String>,
+        #[arg(long = "no-response")]
+        no_response: bool,
+    },
+    #[command(
+        about = "Hide a lead from Today until tomorrow",
+        after_help = "Example:\n  pipeline lead skip 1"
+    )]
+    Skip { lead: i64 },
+    #[command(
+        about = "Set fit and its reason",
+        after_help = "Example:\n  pipeline lead fit 1 yes --reason \"Opened a second site\""
+    )]
+    Fit {
+        lead: i64,
+        fit: Fit,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long)]
+        guess: Option<String>,
+        #[arg(long = "why-person")]
+        why_person: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum MessageCommand {
+    #[command(
+        about = "Save the draft for a lead",
+        after_help = "Example:\n  pipeline message save 1 --file draft.txt"
+    )]
+    Save {
+        lead: i64,
+        #[arg(long)]
+        body: Option<String>,
+        /// Read the message from this path, or - for standard input.
+        #[arg(long)]
+        file: Option<String>,
+        #[arg(long)]
+        fact: Option<String>,
+        #[arg(long = "fact-file")]
+        fact_file: Option<String>,
+    },
+    #[command(
+        about = "Show the saved draft for a lead",
+        after_help = "Example:\n  pipeline message show 1"
+    )]
+    Show { lead: i64 },
+    #[command(
+        about = "Mark the draft as sent",
+        alias = "mark-sent",
+        after_help = "Example:\n  pipeline message sent 1"
+    )]
+    Sent { lead: i64 },
+}
+
+#[derive(Subcommand)]
+pub enum ResearchCommand {
+    #[command(
+        about = "Estimate a recipe's cost",
+        after_help = "Example:\n  pipeline research estimate find_people --bet 1 --rows 5"
+    )]
+    Estimate {
+        recipe: String,
+        #[arg(long)]
+        bet: String,
+        #[arg(long, default_value_t = 1)]
+        rows: u32,
+    },
+    #[command(
+        about = "Run a recipe within the budget",
+        after_help = "Example:\n  pipeline research run find_people --bet 1 --rows 5"
+    )]
+    Run {
+        recipe: String,
+        #[arg(long)]
+        bet: String,
+        #[arg(long, default_value_t = 1)]
+        rows: u32,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum BudgetCommand {
+    #[command(
+        about = "Show budgets and spending",
+        after_help = "Example:\n  pipeline budget show 1"
+    )]
+    Show { bet: Option<String> },
+    #[command(
+        about = "Approve a budget for one bet",
+        after_help = "Example:\n  pipeline budget approve 1 3.00 --user-said 'Approve $3 for this bet.'"
+    )]
+    Approve {
+        bet: String,
+        usd: String,
+        /// The person's exact words, needed when there is no terminal.
+        #[arg(long = "user-said")]
+        user_said: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum RequestCommand {
+    #[command(
+        about = "Finish a claimed request",
+        after_help = "Example:\n  pipeline request finish 1 --result \"Done\""
+    )]
+    Finish {
+        id: i64,
+        #[arg(long)]
+        failed: bool,
+        #[arg(long)]
+        result: Option<String>,
+        #[arg(long)]
+        file: Option<String>,
+    },
+    #[command(
+        about = "Add a request",
+        after_help = "Example:\n  pipeline request add write --person 1 --bet 1 --text \"Write a short note.\""
+    )]
+    Add {
+        action: RequestAction,
+        #[arg(long)]
+        person: Option<i64>,
+        #[arg(long)]
+        bet: Option<String>,
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long)]
+        file: Option<String>,
+    },
+    #[command(
+        about = "List requests",
+        after_help = "Example:\n  pipeline request list"
+    )]
+    List,
+}
+
+pub struct Answer {
+    pub output: Output,
+    pub text: String,
+}
+
+impl Answer {
+    fn new(data: impl Serialize, next: &[&str], text: impl Into<String>) -> Result<Answer> {
+        Ok(Answer {
+            output: Output::success(data, next)?,
+            text: text.into(),
+        })
+    }
+}
+
+pub fn execute(cli: Cli) -> Result<Answer> {
+    match cli.command {
+        Some(command) => dispatch(command),
+        None => default_command(),
+    }
+}
+
+fn dispatch(command: Command) -> Result<Answer> {
+    match command {
+        Command::Open { demo } => cmd_open(demo),
+        Command::Today => cmd_today(),
+        Command::Status => cmd_status(),
+        Command::Profile { command } => {
+            cmd_profile(command.unwrap_or(ProfileCommand::Show { id: None }))
+        }
+        Command::Bet { command } => cmd_bet(command.unwrap_or(BetCommand::List)),
+        Command::Contact { command } => match command {
+            Some(command) => cmd_contact(command),
+            None => list_contacts(String::new(), ContactFilter::All, 1),
+        },
+        Command::Lead { command } => cmd_lead(command),
+        Command::Message { command } => cmd_message(command),
+        Command::Research { command } => cmd_research(command),
+        Command::Budget { command } => {
+            cmd_budget(command.unwrap_or(BudgetCommand::Show { bet: None }))
+        }
+        Command::Listen { wait } => cmd_listen(wait),
+        Command::Request { command } => cmd_request(command),
+        Command::Import { from, yes } => cmd_import(&from, yes),
+        Command::Export { out, path } => cmd_export(out.or(path)),
+        Command::Undo => cmd_undo(),
+        Command::Doctor => cmd_doctor(),
+        Command::Update => cmd_update(),
+        Command::Completions { shell } => cmd_completions(shell),
+        Command::Uninstall { delete_data, yes } => cmd_uninstall(delete_data, yes),
+    }
+}
+
+fn open_store() -> Result<Store> {
+    let dir = store::home()?;
+    Store::open(&dir.join("pipeline.db"))
+}
+
+fn current_profile_id(s: &Store) -> Result<i64> {
+    store::profiles::current_profile(s.read())?
+        .map(|profile| profile.id)
+        .ok_or_else(|| {
+            Error::new(
+                Kind::Failure,
+                "not_found",
+                "No profile yet. Create one with: pipeline profile create --name NAME --kind agency",
+            )
+        })
+}
+
+fn resolve_campaign(s: &mut Store, bet: &str) -> Result<i64> {
+    if let Ok(id) = bet.parse::<i64>() {
+        return Ok(id);
+    }
+    let profile = current_profile_id(s)?;
+    let view = service::bets(s, profile)?;
+    view.bets
+        .into_iter()
+        .find(|item| item.title == bet)
+        .map(|item| item.campaign_id)
+        .ok_or_else(|| {
+            Error::new(
+                Kind::Failure,
+                "not_found",
+                format!("No bet named \"{bet}\" was found."),
+            )
+        })
+}
+
+fn usage(message: impl Into<String>) -> Error {
+    Error::new(Kind::Usage, "usage", message)
+}
+
+fn required(value: Option<String>, flag: &str) -> Result<String> {
+    value.ok_or_else(|| usage(format!("Pass {flag} or --file PATH.")))
+}
+
+fn parse_date(value: &str) -> Result<Date> {
+    value.parse().map_err(|_| {
+        usage(format!(
+            "\"{value}\" is not a date. Use YYYY-MM-DD, such as 2027-01-12."
+        ))
+    })
+}
+
+fn currency_decimals(currency: &str) -> usize {
+    match currency.to_ascii_uppercase().as_str() {
+        "JPY" | "KRW" | "VND" | "CLP" | "ISK" => 0,
+        "KWD" | "BHD" | "OMR" | "JOD" | "TND" => 3,
+        _ => 2,
+    }
+}
+
+fn parse_money(input: &str, currency: &str) -> Result<i64> {
+    let decimals = currency_decimals(currency);
+    let bad = || {
+        usage(format!(
+            "Enter a positive amount in {currency}, such as 1200.00."
+        ))
+    };
+    let (whole, fraction) = match input.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (input, None),
+    };
+    if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
+    let fraction = match fraction {
+        Some(part) => {
+            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(bad());
+            }
+            if part.len() > decimals && part[decimals..].bytes().any(|b| b != b'0') {
+                return Err(bad());
+            }
+            if part.len() > decimals {
+                &part[..decimals]
+            } else {
+                part
+            }
+        }
+        None => "",
+    };
+    let whole: i64 = whole.parse().map_err(|_| bad())?;
+    let scale = 10i64.pow(decimals as u32);
+    let mut minor = whole.checked_mul(scale).ok_or_else(bad)?;
+    let mut scaled = 0i64;
+    for byte in fraction.bytes() {
+        scaled = scaled * 10 + i64::from(byte - b'0');
+    }
+    for _ in fraction.len()..decimals {
+        scaled *= 10;
+    }
+    minor = minor.checked_add(scaled).ok_or_else(bad)?;
+    if minor <= 0 {
+        return Err(bad());
+    }
+    Ok(minor)
+}
+
+fn read_file(path: &str) -> Result<String> {
+    if path == "-" {
+        let mut text = String::new();
+        io::stdin().read_to_string(&mut text)?;
+        return Ok(text);
+    }
+    std::fs::read_to_string(path).map_err(|error| {
+        Error::new(
+            Kind::Failure,
+            "storage",
+            format!("Could not read {path}: {error}"),
+        )
+    })
+}
+
+fn read_json<T: DeserializeOwned>(path: &str) -> Result<T> {
+    let text = read_file(path)?;
+    serde_json::from_str(&text).map_err(|error| {
+        usage(format!(
+            "The file does not contain the expected JSON object: {error}"
+        ))
+    })
+}
+
+fn prompt(label: &str) -> Result<String> {
+    print!("{label}: ");
+    io::stdout().flush()?;
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
+fn confirm(question: &str) -> Result<bool> {
+    if !io::stdin().is_terminal() {
+        return Err(Error::new(
+            Kind::NeedsPerson,
+            "needs_person",
+            format!(
+                "A person must confirm: {question} Run in a terminal or pass the required option."
+            ),
+        ));
+    }
+    let answer = prompt(&format!("{question} [y/N]"))?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
+fn text_value(
+    short: Option<String>,
+    file: Option<String>,
+    flag: &str,
+    allow_prompt: bool,
+) -> Result<String> {
+    if short.is_some() && file.is_some() {
+        return Err(usage(format!("Use either {flag} or --file, not both.")));
+    }
+    if let Some(value) = short {
+        return Ok(value);
+    }
+    if let Some(path) = file {
+        return read_file(&path);
+    }
+    if allow_prompt && io::stdin().is_terminal() {
+        return prompt(flag.trim_start_matches("--"));
+    }
+    Err(Error::new(
+        Kind::NeedsPerson,
+        "needs_person",
+        format!("A person must provide the text. Pass {flag} or --file PATH."),
+    ))
+}
+
+fn optional_text(short: Option<String>, file: Option<String>) -> Result<Option<String>> {
+    if short.is_some() && file.is_some() {
+        return Err(usage("Use either the text option or --file, not both."));
+    }
+    if let Some(path) = file {
+        return Ok(Some(read_file(&path)?));
+    }
+    Ok(short)
+}
+
+fn usd_text(micro: i64) -> String {
+    let sign = if micro < 0 { "-" } else { "" };
+    let value = micro.unsigned_abs();
+    let whole = value / 1_000_000;
+    let frac = value % 1_000_000;
+    if frac == 0 {
+        format!("{sign}${whole}")
+    } else {
+        let mut text = format!("{frac:06}");
+        while text.ends_with('0') {
+            text.pop();
+        }
+        format!("{sign}${whole}.{text}")
+    }
+}
+
+fn table_width() -> usize {
+    if io::stdout().is_terminal() {
+        crossterm::terminal::size()
+            .map(|(w, _)| usize::from(w))
+            .unwrap_or(100)
+    } else {
+        100
+    }
+}
+
+fn cmd_open(demo_mode: bool) -> Result<Answer> {
+    if !demo_mode && let Some(address) = web::running()? {
+        open::that(&address).map_err(|error| {
+            Error::new(
+                Kind::Failure,
+                "storage",
+                format!("The browser could not be opened: {error}"),
+            )
+        })?;
+        return Answer::new(
+            json!({"running": true}),
+            &["pipeline today"],
+            "The dashboard is already running. Opened it in the browser.",
+        );
+    }
+    let token = web::auth::new_token()?;
+    let (mut s, demo_dir) = if demo_mode {
+        let dir = std::env::temp_dir().join(format!(
+            "pipeline-demo-{}-{}",
+            std::process::id(),
+            &token[..token.len().min(8)]
+        ));
+        std::fs::create_dir_all(&dir)?;
+        let mut s = Store::open(&dir.join("pipeline.db"))?;
+        demo::load(&mut s, crate::today())?;
+        (s, Some(dir))
+    } else {
+        (open_store()?, None)
+    };
+    let state = web::AppState {
+        store: std::sync::Arc::new(std::sync::Mutex::new(s)),
+        token,
+        port: 4777,
+    };
+    let runtime = tokio::runtime::Runtime::new().map_err(|error| {
+        Error::new(
+            Kind::Failure,
+            "storage",
+            format!("The server could not start: {error}"),
+        )
+    })?;
+    let result = runtime.block_on(web::serve(state, None));
+    if let Some(dir) = demo_dir {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    result?;
+    Answer::new(json!({}), &["pipeline open"], "The dashboard has stopped.")
+}
+
+fn cmd_today() -> Result<Answer> {
+    let mut s = open_store()?;
+    let profile = current_profile_id(&s)?;
+    let view = service::today(&mut s, profile, crate::today())?;
+    let mut lines = Vec::new();
+    for (title, leads) in [
+        ("Replies", &view.replies),
+        ("Follow-ups", &view.followups),
+        ("First messages", &view.first_messages),
+    ] {
+        lines.push(format!("{title}: {}", leads.len()));
+        if !leads.is_empty() {
+            let rows: Vec<Vec<String>> = leads
+                .iter()
+                .map(|lead| {
+                    vec![
+                        lead.lead_id.to_string(),
+                        lead.name.clone(),
+                        lead.company.clone(),
+                        lead.line.clone(),
+                        lead.next_step.clone(),
+                    ]
+                })
+                .collect();
+            lines.push(table(
+                &["ID", "Name", "Company", "Why now", "Next step"],
+                &rows,
+                table_width(),
+            ));
+        }
+    }
+    Answer::new(
+        view,
+        &["pipeline message save ID --file PATH"],
+        lines.join("\n"),
+    )
+}
+
+fn cmd_status() -> Result<Answer> {
+    let mut s = open_store()?;
+    let profile = current_profile_id(&s)?;
+    let view = service::state(&mut s, profile, crate::today())?;
+    let text = format!(
+        "Profile: {} ({})\nToday: {}\nSent this week: {} of {}\nReplies this week: {}\nMeetings this week: {}\nAgent: {:?}",
+        view.profile.name,
+        view.profile.id,
+        view.today,
+        view.week.sent,
+        view.week.target,
+        view.week.replies,
+        view.week.meetings,
+        view.agent
+    );
+    Answer::new(view, &["pipeline today"], text)
+}
+
+fn cmd_profile(command: ProfileCommand) -> Result<Answer> {
+    match command {
+        ProfileCommand::List => {
+            let mut s = open_store()?;
+            let profiles = match store::profiles::current_profile(s.read())? {
+                Some(profile) => service::state(&mut s, profile.id, crate::today())?.profiles,
+                None => Vec::new(),
+            };
+            let rows: Vec<Vec<String>> = profiles
+                .iter()
+                .map(|profile| {
+                    vec![
+                        profile.id.to_string(),
+                        profile.name.clone(),
+                        profile.kind.as_str().to_string(),
+                        if profile.is_current {
+                            "yes".into()
+                        } else {
+                            String::new()
+                        },
+                    ]
+                })
+                .collect();
+            let text = table(&["ID", "Name", "Kind", "Current"], &rows, table_width());
+            Answer::new(profiles, &["pipeline profile show ID"], text)
+        }
+        ProfileCommand::Show { id } => {
+            let mut s = open_store()?;
+            let id = match id {
+                Some(id) => id,
+                None => current_profile_id(&s)?,
+            };
+            let state = service::state(&mut s, id, crate::today())?;
+            let profile = state.profile.clone();
+            let text = format!(
+                "{} ({}) - {}\nSender: {}\nPostal address: {}",
+                profile.name,
+                profile.id,
+                profile.kind.as_str(),
+                profile.sender_name,
+                profile.postal_address
+            );
+            Answer::new(profile, &["pipeline profile list"], text)
+        }
+        ProfileCommand::Create(args) => {
+            let new = args.into_new()?;
+            let mut s = open_store()?;
+            let view = service::create_profile(&mut s, new)?;
+            let text = format!("Created profile {} ({}).", view.name, view.id);
+            Answer::new(view, &["pipeline status"], text)
+        }
+        ProfileCommand::Update { id, new } => {
+            let new = new.into_new()?;
+            let mut s = open_store()?;
+            let _ = (&mut s, id, &new);
+            // JOIN: service::update_profile(&mut s, id, new)
+            Err(Error::new(
+                Kind::Failure,
+                "not_found",
+                "Updating a profile is not available yet.",
+            ))
+        }
+        ProfileCommand::Switch { id } => {
+            let mut s = open_store()?;
+            let view = service::switch_profile(&mut s, id)?;
+            let text = format!("Switched to {} ({}).", view.name, view.id);
+            Answer::new(view, &["pipeline status"], text)
+        }
+    }
+}
+
+fn render_bets(view: &crate::model::BetsView) -> String {
+    let rows: Vec<Vec<String>> = view
+        .bets
+        .iter()
+        .map(|bet| {
+            vec![
+                bet.campaign_id.to_string(),
+                bet.title.clone(),
+                bet.state.as_str().to_string(),
+                format!("{} / {}", bet.contacted, bet.replied),
+                bet.budget
+                    .as_ref()
+                    .map(|budget| usd_text(budget.left_micro))
+                    .unwrap_or_default(),
+            ]
+        })
+        .collect();
+    let mut text = table(
+        &["ID", "Bet", "State", "Contacted/Replied", "Left"],
+        &rows,
+        table_width(),
+    );
+    if !view.opportunities.is_empty() {
+        text.push_str("\nOpportunities:");
+        for item in &view.opportunities {
+            text.push_str(&format!("\n  {} {} {}", item.dated_on, item.text, item.url));
+        }
+    }
+    text
+}
+
+fn cmd_bet(command: BetCommand) -> Result<Answer> {
+    match command {
+        BetCommand::List => {
+            let mut s = open_store()?;
+            let profile = current_profile_id(&s)?;
+            let view = service::bets(&mut s, profile)?;
+            let text = render_bets(&view);
+            Answer::new(view, &["pipeline bet show ID"], text)
+        }
+        BetCommand::Show { bet } => {
+            let mut s = open_store()?;
+            let profile = current_profile_id(&s)?;
+            let id = resolve_campaign(&mut s, &bet)?;
+            let view = service::bets(&mut s, profile)?;
+            let item = view
+                .bets
+                .into_iter()
+                .find(|item| item.campaign_id == id)
+                .ok_or_else(|| {
+                    Error::new(Kind::Failure, "not_found", "That bet could not be found.")
+                })?;
+            let text = format!(
+                "{} ({})\nState: {}\nBuyer: {}\nCountries: {}",
+                item.title,
+                item.campaign_id,
+                item.state.as_str(),
+                item.buyer,
+                item.countries.join(", ")
+            );
+            Answer::new(item, &["pipeline bet list"], text)
+        }
+        BetCommand::Create(args) => {
+            let new = args.into_new()?;
+            let mut s = open_store()?;
+            let profile = current_profile_id(&s)?;
+            let view = service::create_bet(&mut s, profile, new)?;
+            let text = format!(
+                "Created suggested bet {} ({}).",
+                view.title, view.campaign_id
+            );
+            Answer::new(view, &["pipeline budget approve ID USD"], text)
+        }
+        BetCommand::Start { bet } => set_bet(&bet, CampaignState::Running),
+        BetCommand::Stop { bet } => set_bet(&bet, CampaignState::Stopped),
+        BetCommand::State { bet, state } => set_bet(&bet, state),
+        BetCommand::Opportunity {
+            text,
+            file,
+            url,
+            date,
+        } => {
+            let text = text_value(text, file, "--text", true)?;
+            let dated_on = parse_date(&date)?;
+            let mut s = open_store()?;
+            let profile = current_profile_id(&s)?;
+            service::add_opportunity(&mut s, profile, &text, &url, dated_on)?;
+            Answer::new(json!({}), &["pipeline bet list"], "Saved the opportunity.")
+        }
+    }
+}
+
+fn set_bet(bet: &str, state: CampaignState) -> Result<Answer> {
+    let mut s = open_store()?;
+    let id = resolve_campaign(&mut s, bet)?;
+    let view = service::set_bet_state(&mut s, id, state)?;
+    let text = format!("{} is now {}.", view.title, view.state.as_str());
+    Answer::new(view, &["pipeline bet list"], text)
+}
+
+fn cmd_contact(command: ContactCommand) -> Result<Answer> {
+    match command {
+        ContactCommand::List {
+            query,
+            filter,
+            page,
+        }
+        | ContactCommand::Search {
+            query,
+            filter,
+            page,
+        } => list_contacts(query, filter, page),
+        ContactCommand::Show { person } => {
+            let mut s = open_store()?;
+            let view = service::contact(&mut s, person)?;
+            let text = format!(
+                "{} - {} at {}\nState: {:?}\nRoutes: {}",
+                view.row.name,
+                view.row.role,
+                view.row.company,
+                view.row.state,
+                view.routes.len()
+            );
+            Answer::new(view, &["pipeline contact list"], text)
+        }
+        ContactCommand::Add(args) | ContactCommand::Edit(args) => {
+            let new = args.into_new()?;
+            let mut s = open_store()?;
+            let profile = current_profile_id(&s)?;
+            let view = service::add_contact(&mut s, profile, new)?;
+            let text = format!("Saved {} (contact {}).", view.row.name, view.row.person_id);
+            Answer::new(view, &["pipeline contact show ID"], text)
+        }
+        ContactCommand::Delete { person, yes } => {
+            if !yes {
+                let ok = confirm(&format!(
+                    "Delete contact {person} and their history? Pass --yes when there is no terminal."
+                ))?;
+                if !ok {
+                    return Err(Error::new(
+                        Kind::NeedsPerson,
+                        "needs_person",
+                        "Nothing was deleted.",
+                    ));
+                }
+            }
+            let mut s = open_store()?;
+            service::delete_person(&mut s, person)?;
+            Answer::new(
+                json!({}),
+                &["pipeline contact list"],
+                "Deleted the contact.",
+            )
+        }
+        ContactCommand::Optout { person } => {
+            let mut s = open_store()?;
+            service::opt_out(&mut s, person, crate::today())?;
+            Answer::new(
+                json!({}),
+                &["pipeline contact list"],
+                "Recorded the opt-out.",
+            )
+        }
+        ContactCommand::Bounce { person, email } => {
+            let mut s = open_store()?;
+            service::mark_bounced(&mut s, person, &email, crate::today())?;
+            Answer::new(
+                json!({}),
+                &["pipeline contact show ID"],
+                "Recorded the bounced address.",
+            )
+        }
+        ContactCommand::CorrectOptout { person, reason } => {
+            if reason.trim().is_empty() {
+                return Err(usage("Give the reason with the command."));
+            }
+            let mut s = open_store()?;
+            service::correct_opt_out(&mut s, person, &reason)?;
+            Answer::new(
+                json!({}),
+                &["pipeline contact show ID"],
+                "Corrected the opt-out.",
+            )
+        }
+        ContactCommand::Use { person, bet } => {
+            let mut s = open_store()?;
+            let campaign = resolve_campaign(&mut s, &bet)?;
+            let view = service::use_in_bet(&mut s, person, campaign, crate::today())?;
+            let text = format!("{} is {} in this bet.", view.name, view.status.as_str());
+            Answer::new(view, &["pipeline lead status ID ready"], text)
+        }
+    }
+}
+
+fn list_contacts(query: String, filter: ContactFilter, page: u32) -> Result<Answer> {
+    let mut s = open_store()?;
+    let profile = current_profile_id(&s)?;
+    let view = service::contacts(&mut s, profile, &query, filter, page)?;
+    let rows: Vec<Vec<String>> = view
+        .people
+        .iter()
+        .map(|person| {
+            vec![
+                person.person_id.to_string(),
+                person.name.clone(),
+                person.role.clone(),
+                person.company.clone(),
+                person.country.clone(),
+            ]
+        })
+        .collect();
+    let text = format!(
+        "Page {} of {} ({} matching, {} total)\n{}",
+        view.page,
+        view.pages,
+        view.matching,
+        view.total,
+        table(
+            &["ID", "Name", "Role", "Company", "Country"],
+            &rows,
+            table_width()
+        )
+    );
+    Answer::new(view, &["pipeline contact show ID"], text)
+}
+
+fn cmd_lead(command: LeadCommand) -> Result<Answer> {
+    let mut s = open_store()?;
+    let today = crate::today();
+    match command {
+        LeadCommand::Status { lead, to, detail } => {
+            let detail = match detail {
+                Some(text) => serde_json::from_str::<Detail>(&text)
+                    .map_err(|error| usage(format!("The detail is not valid JSON: {error}")))?,
+                None => Detail::None,
+            };
+            let view = service::change_status(&mut s, lead, to, detail, today)?;
+            lead_answer(view, "Changed the lead's status.")
+        }
+        LeadCommand::Reply {
+            lead,
+            kind,
+            text,
+            file,
+            until,
+        } => {
+            let text = optional_text(text, file)?.unwrap_or_default();
+            let until = match until {
+                Some(value) => Some(parse_date(&value)?),
+                None => None,
+            };
+            let view = service::change_status(
+                &mut s,
+                lead,
+                Status::Replied,
+                Detail::Reply { kind, text, until },
+                today,
+            )?;
+            lead_answer(view, "Logged the reply.")
+        }
+        LeadCommand::Snooze { lead, until } => {
+            let until = match until {
+                Some(value) => Some(parse_date(&value)?),
+                None => None,
+            };
+            let view = service::change_status(
+                &mut s,
+                lead,
+                Status::Snoozed,
+                Detail::Snooze { until },
+                today,
+            )?;
+            lead_answer(view, "Snoozed the lead.")
+        }
+        LeadCommand::Close {
+            lead,
+            reason,
+            won,
+            currency,
+            no_response,
+        } => {
+            let detail = if no_response {
+                Detail::NoResponse
+            } else if let Some(amount) = won {
+                let currency =
+                    currency.ok_or_else(|| usage("Pass --currency with --won, such as USD."))?;
+                let minor = parse_money(&amount, &currency)?;
+                Detail::Won { minor, currency }
+            } else if let Some(reason) = reason {
+                Detail::Lost { reason }
+            } else {
+                return Err(usage(
+                    "Pass --reason, --won and --currency, or --no-response to close a lead.",
+                ));
+            };
+            let view = service::change_status(&mut s, lead, Status::Closed, detail, today)?;
+            lead_answer(view, "Closed the lead.")
+        }
+        LeadCommand::Skip { lead } => {
+            let view = service::skip(&mut s, lead, today)?;
+            lead_answer(view, "Skipped the lead until tomorrow.")
+        }
+        LeadCommand::Fit {
+            lead,
+            fit,
+            reason,
+            guess,
+            why_person,
+        } => {
+            let view = service::set_fit(
+                &mut s,
+                lead,
+                fit,
+                &reason.unwrap_or_default(),
+                &guess.unwrap_or_default(),
+                &why_person.unwrap_or_default(),
+            )?;
+            lead_answer(view, "Updated the fit.")
+        }
+    }
+}
+
+fn lead_answer(view: crate::model::LeadView, message: &str) -> Result<Answer> {
+    let text = format!(
+        "{message}\n{} at {} is {} (lead {}).",
+        view.name,
+        view.company,
+        view.status.as_str(),
+        view.lead_id
+    );
+    Answer::new(view, &["pipeline today"], text)
+}
+
+fn cmd_message(command: MessageCommand) -> Result<Answer> {
+    match command {
+        MessageCommand::Save {
+            lead,
+            body,
+            file,
+            fact,
+            fact_file,
+        } => {
+            let body = text_value(body, file, "--body", true)?;
+            let fact_text = match (fact, fact_file) {
+                (Some(_), Some(_)) => {
+                    return Err(usage("Use either --fact or --fact-file, not both."));
+                }
+                (Some(value), None) => value,
+                (None, Some(path)) => read_file(&path)?,
+                (None, None) => String::new(),
+            };
+            let mut s = open_store()?;
+            let view = service::save_message(&mut s, lead, &body, &fact_text)?;
+            lead_answer(view, "Saved the draft.")
+        }
+        MessageCommand::Show { lead } => {
+            let mut s = open_store()?;
+            let profile = current_profile_id(&s)?;
+            let view = service::today(&mut s, profile, crate::today())?;
+            let found = view
+                .replies
+                .into_iter()
+                .chain(view.followups)
+                .chain(view.first_messages)
+                .find(|item| item.lead_id == lead)
+                .ok_or_else(|| {
+                    Error::new(
+                        Kind::Failure,
+                        "not_found",
+                        "That lead is not in today's list, so its draft cannot be shown here.",
+                    )
+                })?;
+            let message: MessageView = found.message.ok_or_else(|| {
+                Error::new(Kind::Failure, "not_found", "This lead has no saved draft.")
+            })?;
+            let text = message.body.clone();
+            Answer::new(message, &["pipeline message sent ID"], text)
+        }
+        MessageCommand::Sent { lead } => {
+            let mut s = open_store()?;
+            let view = service::mark_sent(&mut s, lead, crate::today())?;
+            lead_answer(view, "Marked the message as sent.")
+        }
+    }
+}
+
+fn find_treg() -> Result<treg::TregCommand> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    treg::TregCommand::find(OsStr::new(&path))
+}
+
+fn cmd_research(command: ResearchCommand) -> Result<Answer> {
+    match command {
+        ResearchCommand::Estimate { recipe, bet, rows } => {
+            let mut s = open_store()?;
+            let campaign_id = resolve_campaign(&mut s, &bet)?;
+            let campaign = store::profiles::campaign(s.read(), campaign_id)?.ok_or_else(|| {
+                Error::new(Kind::Failure, "not_found", "That bet could not be found.")
+            })?;
+            let client = find_treg()?;
+            let estimate = recipes::estimate(&client, &recipe, &campaign, rows)?;
+            let text = format!(
+                "Likely cost: {}, maximum cost: {} across {} calls.",
+                usd_text(estimate.likely_micro),
+                usd_text(estimate.max_micro),
+                estimate.calls
+            );
+            Answer::new(estimate, &["pipeline budget approve ID USD"], text)
+        }
+        ResearchCommand::Run { recipe, bet, rows } => {
+            let mut s = open_store()?;
+            let campaign_id = resolve_campaign(&mut s, &bet)?;
+            let client = find_treg()?;
+            let report = recipes::run(&mut s, &client, &recipe, campaign_id, rows, crate::today())?;
+            let text = format!(
+                "Saved {}, empty {}, skipped {}, held {}, unmapped {}. Charged {}.",
+                report.saved,
+                report.empty,
+                report.skipped,
+                report.held,
+                report.unmapped,
+                usd_text(report.charged_micro)
+            );
+            Answer::new(report, &["pipeline today"], text)
+        }
+    }
+}
+
+fn cmd_budget(command: BudgetCommand) -> Result<Answer> {
+    match command {
+        BudgetCommand::Show { bet } => {
+            let mut s = open_store()?;
+            let profile = current_profile_id(&s)?;
+            let view = service::bets(&mut s, profile)?;
+            if let Some(bet) = bet {
+                let id = resolve_campaign(&mut s, &bet)?;
+                let item = view
+                    .bets
+                    .into_iter()
+                    .find(|item| item.campaign_id == id)
+                    .ok_or_else(|| {
+                        Error::new(Kind::Failure, "not_found", "That bet could not be found.")
+                    })?;
+                let budget: BudgetView = item.budget.ok_or_else(|| {
+                    Error::new(
+                        Kind::Failure,
+                        "budget_missing",
+                        "No budget has been approved for that bet yet.",
+                    )
+                })?;
+                let text = format!(
+                    "Approved {}, charged {}, reserved {}, left {}.",
+                    usd_text(budget.approved_micro),
+                    usd_text(budget.charged_micro),
+                    usd_text(budget.reserved_micro),
+                    usd_text(budget.left_micro)
+                );
+                Answer::new(
+                    budget,
+                    &["pipeline research estimate RECIPE --bet ID"],
+                    text,
+                )
+            } else {
+                let text = render_bets(&view);
+                Answer::new(view, &["pipeline budget approve ID USD"], text)
+            }
+        }
+        BudgetCommand::Approve {
+            bet,
+            usd,
+            user_said,
+        } => {
+            let micro = crate::rules::parse_usd(&usd)?;
+            let via = match user_said {
+                Some(words) => {
+                    if words.trim().is_empty() {
+                        return Err(usage("Pass the person's exact words with --user-said."));
+                    }
+                    words
+                }
+                None if io::stdin().is_terminal() => {
+                    let ok = confirm(&format!("Approve a budget of up to ${usd} for {bet}?"))?;
+                    if !ok {
+                        return Err(Error::new(
+                            Kind::NeedsPerson,
+                            "needs_person",
+                            "No approval was given.",
+                        ));
+                    }
+                    "terminal".to_string()
+                }
+                None => {
+                    return Err(Error::new(
+                        Kind::NeedsPerson,
+                        "needs_person",
+                        "A person must approve a budget. Run in a terminal or pass --user-said with their exact words.",
+                    ));
+                }
+            };
+            let mut s = open_store()?;
+            let campaign = resolve_campaign(&mut s, &bet)?;
+            let view = service::approve_budget(&mut s, campaign, micro, &via)?;
+            let text = format!(
+                "Approved {} for bet {}.",
+                usd_text(view.approved_micro),
+                view.campaign_id
+            );
+            Answer::new(view, &["pipeline bet start ID"], text)
+        }
+    }
+}
+
+fn cmd_listen(wait: u64) -> Result<Answer> {
+    let mut s = open_store()?;
+    let deadline = Instant::now() + Duration::from_secs(wait);
+    loop {
+        let now = jiff::Timestamp::now();
+        if let Some(view) = service::request_claim(&mut s, now)? {
+            let text = format!(
+                "Request {}: {} (person {:?}, bet {:?}): {}",
+                view.id,
+                view.action.as_str(),
+                view.person_id,
+                view.campaign_id,
+                view.text
+            );
+            return Answer::new(view, &["pipeline request finish ID --result TEXT"], text);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Answer::new(
+                Option::<RequestView>::None,
+                &["pipeline listen"],
+                "No request arrived before the wait ended.",
+            );
+        }
+        std::thread::sleep(remaining.min(Duration::from_secs(2)));
+    }
+}
+
+fn cmd_request(command: RequestCommand) -> Result<Answer> {
+    match command {
+        RequestCommand::Finish {
+            id,
+            failed,
+            result,
+            file,
+        } => {
+            let result = text_value(result, file, "--result", true)?;
+            let mut s = open_store()?;
+            service::request_finish(&mut s, id, !failed, &result)?;
+            Answer::new(json!({}), &["pipeline listen"], "Finished the request.")
+        }
+        RequestCommand::Add {
+            action,
+            person,
+            bet,
+            text,
+            file,
+        } => {
+            let mut s = open_store()?;
+            let profile = current_profile_id(&s)?;
+            let campaign_id = match bet {
+                Some(bet) => Some(resolve_campaign(&mut s, &bet)?),
+                None => None,
+            };
+            let text = optional_text(text, file)?.unwrap_or_default();
+            let new = NewRequest {
+                action,
+                person_id: person,
+                campaign_id,
+                text,
+            };
+            let id = service::request_add(&mut s, profile, new)?;
+            Answer::new(
+                json!({"id": id}),
+                &["pipeline listen"],
+                format!("Saved request {id}."),
+            )
+        }
+        RequestCommand::List => {
+            let mut s = open_store()?;
+            let profile = current_profile_id(&s)?;
+            let state = service::state(&mut s, profile, crate::today())?;
+            let requests = state.requests.clone();
+            let rows: Vec<Vec<String>> = requests
+                .iter()
+                .map(|request| {
+                    vec![
+                        request.id.to_string(),
+                        request.action.as_str().to_string(),
+                        request.state.as_str().to_string(),
+                        format!("{:?}", request.person),
+                        request.text.clone(),
+                    ]
+                })
+                .collect();
+            let text = table(
+                &["ID", "Action", "State", "Person", "Text"],
+                &rows,
+                table_width(),
+            );
+            Answer::new(requests, &["pipeline listen"], text)
+        }
+    }
+}
+
+fn cmd_import(from: &Path, yes: bool) -> Result<Answer> {
+    let plan = import::plan(from)?;
+    let summary = format!(
+        "{} profiles, {} bets, {} companies, {} people, {} messages, {} lookups and {} blocked entries; {} unresolved, {} music campaigns skipped, {} notes.",
+        plan.counts.profiles,
+        plan.counts.bets,
+        plan.counts.companies,
+        plan.counts.people,
+        plan.counts.messages,
+        plan.counts.lookups,
+        plan.counts.blocked,
+        plan.unresolved.len(),
+        plan.music.len(),
+        plan.notes.len()
+    );
+    if !yes {
+        let ok = confirm(&format!(
+            "Import from {} ({summary})? Pass --yes when there is no terminal.",
+            from.display()
+        ))?;
+        if !ok {
+            return Err(Error::new(
+                Kind::NeedsPerson,
+                "needs_person",
+                "Nothing was imported.",
+            ));
+        }
+    }
+    let mut s = open_store()?;
+    let report = import::apply(&mut s, &plan)?;
+    Answer::new(
+        report,
+        &["pipeline contact list"],
+        format!("Imported {summary}"),
+    )
+}
+
+fn cmd_export(target: Option<PathBuf>) -> Result<Answer> {
+    let s = open_store()?;
+    let profile = current_profile_id(&s)?;
+    let bytes = export::workbook(&s, profile)?;
+    let path = match target {
+        Some(path) => path,
+        None => store::home()?.join(format!(
+            "pipeline-export-{}-{}.xlsx",
+            profile,
+            crate::today()
+        )),
+    };
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, bytes)?;
+    let shown = path.to_string_lossy().to_string();
+    let text = format!("Wrote {shown}.");
+    Answer::new(json!({"path": shown}), &["pipeline open"], text)
+}
+
+fn cmd_undo() -> Result<Answer> {
+    let mut s = open_store()?;
+    let profile = current_profile_id(&s)?;
+    let undone = service::undo(&mut s, profile)?;
+    let text = format!("Undid: {undone}");
+    Answer::new(undone, &["pipeline status"], text)
+}
+
+#[derive(Serialize)]
+struct Check {
+    name: &'static str,
+    ok: bool,
+    detail: String,
+    fix: String,
+}
+
+fn find_command(name: &str) -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).any(|dir| {
+        let candidate = dir.join(name);
+        candidate.is_file()
+    })
+}
+
+fn cmd_doctor() -> Result<Answer> {
+    let mut checks = Vec::new();
+    checks.push(Check {
+        name: "version",
+        ok: true,
+        detail: format!("Sales Pipeline {}.", env!("CARGO_PKG_VERSION")),
+        fix: String::new(),
+    });
+
+    let home = store::home()?;
+    let database = home.join("pipeline.db");
+    match Store::open(&database) {
+        Ok(_) => checks.push(Check {
+            name: "database",
+            ok: true,
+            detail: format!("The database at {} can be used.", database.display()),
+            fix: String::new(),
+        }),
+        Err(error) => {
+            let fix = if error.code == "newer_database" {
+                "Run pipeline update to install a newer version.".to_string()
+            } else {
+                "Check that the data folder can be written, then run pipeline doctor again."
+                    .to_string()
+            };
+            checks.push(Check {
+                name: "database",
+                ok: false,
+                detail: error.message,
+                fix,
+            });
+        }
+    }
+
+    let browser_ok = if std::env::var_os("BROWSER").is_some() {
+        true
+    } else if cfg!(target_os = "windows") {
+        find_command("cmd.exe") || find_command("cmd")
+    } else if cfg!(target_os = "macos") {
+        find_command("open")
+    } else {
+        find_command("xdg-open")
+    };
+    checks.push(Check {
+        name: "browser",
+        ok: browser_ok,
+        detail: if browser_ok {
+            "A browser command is available.".into()
+        } else {
+            "No browser command was found.".into()
+        },
+        fix: if browser_ok {
+            String::new()
+        } else {
+            "Install a web browser or set the BROWSER environment variable.".into()
+        },
+    });
+
+    if web::running()?.is_some() {
+        checks.push(Check {
+            name: "port",
+            ok: true,
+            detail: "Sales Pipeline's own dashboard is running.".into(),
+            fix: String::new(),
+        });
+    } else {
+        match std::net::TcpListener::bind(("127.0.0.1", 4777)) {
+            Ok(_) => checks.push(Check {
+                name: "port",
+                ok: true,
+                detail: "Port 4777 is free.".into(),
+                fix: String::new(),
+            }),
+            Err(error) => checks.push(Check {
+                name: "port",
+                ok: false,
+                detail: format!("Port 4777 is in use: {error}"),
+                fix: "Close the program using port 4777, or let pipeline open choose the next free port."
+                    .into(),
+            }),
+        }
+    }
+
+    let treg = find_treg().and_then(|client| client.check());
+    match treg {
+        Ok(version) => checks.push(Check {
+            name: "treg",
+            ok: true,
+            detail: format!("treg {version} is available."),
+            fix: String::new(),
+        }),
+        Err(error) => {
+            let fix = if error.code == "treg_missing" {
+                "Install the Treg CLI from https://treg.to/llms.txt and try again."
+            } else {
+                "Run treg login and check the active team, then try again."
+            };
+            checks.push(Check {
+                name: "treg",
+                ok: false,
+                detail: error.message,
+                fix: fix.into(),
+            });
+        }
+    }
+
+    let rows: Vec<Vec<String>> = checks
+        .iter()
+        .map(|check| {
+            vec![
+                check.name.to_string(),
+                if check.ok { "OK".into() } else { "Fix".into() },
+                check.detail.clone(),
+                check.fix.clone(),
+            ]
+        })
+        .collect();
+    let text = table(&["Check", "Result", "Details", "Fix"], &rows, table_width());
+    Answer::new(json!({"checks": checks}), &["pipeline doctor"], text)
+}
+
+fn cmd_completions(shell: Shell) -> Result<Answer> {
+    let mut command = Cli::command();
+    let mut buffer = Vec::new();
+    generate(shell, &mut command, "pipeline", &mut buffer);
+    let script = String::from_utf8(buffer).map_err(|error| {
+        Error::new(
+            Kind::Failure,
+            "storage",
+            format!("The completion script could not be read: {error}"),
+        )
+    })?;
+    let text = script.trim_end_matches(['\r', '\n']).to_string();
+    Answer::new(
+        json!({"shell": shell.to_string(), "script": script}),
+        &["pipeline --help"],
+        text,
+    )
+}
+
+#[cfg(not(windows))]
+fn run_installer() -> Result<String> {
+    let script = include_str!("../../install/install.sh");
+    let output = Process::new("sh").arg("-c").arg(script).output()?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(Error::new(
+            Kind::Failure,
+            "storage",
+            format!("The installer could not finish. {detail}"),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+#[cfg(windows)]
+fn run_installer() -> Result<String> {
+    let script = include_str!("../../install/install.ps1");
+    let path = std::env::temp_dir().join(format!("pipeline-install-{}.ps1", std::process::id()));
+    std::fs::write(&path, script)?;
+    let output = Process::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&path)
+        .output();
+    let _ = std::fs::remove_file(&path);
+    let output = output?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(Error::new(
+            Kind::Failure,
+            "storage",
+            format!("The installer could not finish. {detail}"),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn cmd_update() -> Result<Answer> {
+    let message = run_installer()?;
+    let text = if message.is_empty() {
+        "Updated Sales Pipeline.".to_string()
+    } else {
+        message
+    };
+    Answer::new(json!({"updated": true}), &["pipeline doctor"], text)
+}
+
+#[cfg(not(windows))]
+fn installed_program() -> PathBuf {
+    match std::env::var_os("HOME") {
+        Some(home) => PathBuf::from(home)
+            .join(".local")
+            .join("bin")
+            .join("pipeline"),
+        None => PathBuf::from("pipeline"),
+    }
+}
+
+#[cfg(windows)]
+fn installed_program() -> PathBuf {
+    match std::env::var_os("LOCALAPPDATA") {
+        Some(dir) => PathBuf::from(dir)
+            .join("Programs")
+            .join("sales-pipeline")
+            .join("pipeline.exe"),
+        None => PathBuf::from("pipeline.exe"),
+    }
+}
+
+fn remove_program(path: &Path) -> Result<bool> {
+    if !path.exists() {
+        return Ok(false);
+    }
+    #[cfg(windows)]
+    {
+        let old = path.with_extension(format!("old-{}", std::process::id()));
+        if std::fs::rename(path, &old).is_ok() {
+            let _ = std::fs::remove_file(old);
+            return Ok(true);
+        }
+    }
+    std::fs::remove_file(path)?;
+    Ok(true)
+}
+
+fn is_program_data_file(name: &str) -> bool {
+    matches!(name, "pipeline.db" | "pipeline.db-wal" | "pipeline.db-shm")
+        || name.starts_with("pipeline.db.backup-")
+        || (name.starts_with("pipeline-export-") && name.ends_with(".xlsx"))
+        || matches!(name, |"server"| "server.json"
+            | "server.txt"
+            | "server.pid"
+            | "server.port"
+            | "server.token"
+            | "server.url"
+            | ".server"
+            | ".server.json"
+            | "running"
+            | "running.json"
+            | "running.txt"
+            | ".running"
+            | "running-server.json"
+            | "running-server.txt"
+            | "pipeline-server"
+            | "pipeline-server.json"
+            | "pipeline-server.txt"
+            | ".pipeline-server"
+            | ".pipeline-server.json"
+            | "web-server"
+            | "web-server.json"
+            | "web-server.txt"
+            | "web.json"
+            | "pipeline-web.json"
+            | "dashboard.json"
+            | "address"
+            | "address.json"
+            | "address.txt"
+            | "session.json")
+}
+
+fn cmd_uninstall(delete_data: bool, yes: bool) -> Result<Answer> {
+    if delete_data && !yes {
+        let home = store::home()?;
+        let ok = confirm(&format!(
+            "Delete all Sales Pipeline data in {}? Pass --yes when there is no terminal.",
+            home.display()
+        ))?;
+        if !ok {
+            return Err(Error::new(
+                Kind::NeedsPerson,
+                "needs_person",
+                "Nothing was removed.",
+            ));
+        }
+    }
+    let program = installed_program();
+    let removed = remove_program(&program)?;
+    let mut data_removed = false;
+    if delete_data {
+        let home = store::home()?;
+        if home.is_dir() {
+            let mut removed_file = false;
+            for entry in std::fs::read_dir(&home)? {
+                let entry = entry?;
+                if !entry.file_type()?.is_file() {
+                    continue;
+                }
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    continue;
+                };
+                if is_program_data_file(name) {
+                    std::fs::remove_file(entry.path())?;
+                    removed_file = true;
+                }
+            }
+            if std::fs::read_dir(&home)?.next().is_none() {
+                std::fs::remove_dir(&home)?;
+                removed_file = true;
+            }
+            data_removed = removed_file;
+        }
+    }
+    let text = if removed {
+        format!("Removed {}.", program.display())
+    } else {
+        "The program was not found in its installed location.".to_string()
+    };
+    let text = if data_removed {
+        format!("{text} Deleted the saved data.")
+    } else if delete_data {
+        format!("{text} There was no saved data to delete.")
+    } else {
+        format!("{text} Saved data was kept.")
+    };
+    Answer::new(
+        json!({"removed": removed, "data_removed": data_removed}),
+        &["pipeline doctor"],
+        text,
+    )
+}
+
+fn default_command() -> Result<Answer> {
+    if !io::stdin().is_terminal() {
+        return cmd_status();
+    }
+    let mut s = open_store()?;
+    if store::profiles::profiles(s.read())?.is_empty() {
+        setup_profile(&mut s)?;
+        if let Some(folder) = legacy_data_folder() {
+            let accepted = confirm(&format!(
+                "Version 1.x data was found in {}. Import it now?",
+                folder.display()
+            ))?;
+            if accepted {
+                match import::plan(&folder) {
+                    Ok(plan) => match import::apply(&mut s, &plan) {
+                        Ok(report) => println!(
+                            "Imported {} profiles, {} bets and {} people.",
+                            report.counts.profiles, report.counts.bets, report.counts.people
+                        ),
+                        Err(error) => println!("The import failed: {}", error.message),
+                    },
+                    Err(error) => {
+                        println!("The version 1.x data could not be read: {}", error.message)
+                    }
+                }
+            }
+        }
+        report_treg();
+        if confirm("Open the dashboard with invented demo data?")? {
+            match cmd_open(true) {
+                Ok(answer) => answer.output.print(false, &answer.text),
+                Err(error) => println!("The demo dashboard could not start: {}", error.message),
+            }
+        }
+    }
+    menu_loop(&mut s)
+}
+
+fn legacy_data_folder() -> Option<PathBuf> {
+    let folder = match std::env::var_os("SALES_HOME")
+        .filter(|value| !value.is_empty())
+        .or_else(|| std::env::var_os("SALES_PIPELINE_HOME").filter(|value| !value.is_empty()))
+    {
+        Some(dir) => PathBuf::from(dir),
+        None => {
+            let home = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+                .or_else(|| {
+                    directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
+                })?;
+            home.join(".sales-pipeline")
+        }
+    };
+    if looks_like_legacy_data(&folder) {
+        Some(folder)
+    } else {
+        None
+    }
+}
+
+fn looks_like_legacy_data(folder: &Path) -> bool {
+    if folder.join("registry.db").is_file() {
+        return true;
+    }
+    let Ok(profiles) = std::fs::read_dir(folder) else {
+        return false;
+    };
+    for profile in profiles.flatten() {
+        let profile_path = profile.path();
+        if !profile_path.is_dir() {
+            continue;
+        }
+        let Ok(campaigns) = std::fs::read_dir(&profile_path) else {
+            continue;
+        };
+        for campaign in campaigns.flatten() {
+            if campaign.path().join("config.json").is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn setup_profile(s: &mut Store) -> Result<()> {
+    println!("Welcome to Sales Pipeline 2.0. Let's create your profile.");
+    let name = prompt("Profile name (for example, My agency)")?;
+    let name = if name.is_empty() {
+        "My agency".to_string()
+    } else {
+        name
+    };
+    let kind_text = prompt("Profile kind (agency or label)")?;
+    let kind = if kind_text.trim().is_empty() {
+        ProfileKind::Agency
+    } else {
+        kind_text.parse()?
+    };
+    let sender = prompt("Your sender name")?;
+    let address = prompt("Your postal address")?;
+    let new = NewProfile {
+        name,
+        kind,
+        signature: sender.clone(),
+        sender_name: sender,
+        postal_address: address,
+        weekly_target: None,
+        calendar_url: None,
+    };
+    let profile = service::create_profile(s, new)?;
+    println!("Created profile {} ({}).", profile.name, profile.id);
+    Ok(())
+}
+
+fn report_treg() {
+    match find_treg().and_then(|client| client.check()) {
+        Ok(version) => println!("treg {version} is ready."),
+        Err(_) => println!(
+            "treg was not found. Install it from https://treg.to/llms.txt when you need research."
+        ),
+    }
+}
+
+fn menu_loop(s: &mut Store) -> Result<Answer> {
+    loop {
+        let profile = match store::profiles::current_profile(s.read())? {
+            Some(profile) => profile,
+            None => {
+                setup_profile(s)?;
+                report_treg();
+                continue;
+            }
+        };
+        let state = service::state(s, profile.id, crate::today())?;
+        let today = service::today(s, profile.id, crate::today())?;
+        let heading = format!(
+            "Sales Pipeline 2.0          Profile: {}\n\n  {} people to contact today, {} replies waiting",
+            profile.name,
+            today.replies.len() + today.followups.len() + today.first_messages.len(),
+            today.replies.len()
+        );
+        let items = vec![
+            Item {
+                key: '1',
+                label: "Open the dashboard".into(),
+            },
+            Item {
+                key: '2',
+                label: "See who to contact today".into(),
+            },
+            Item {
+                key: '3',
+                label: "Log a reply".into(),
+            },
+            Item {
+                key: '4',
+                label: "Find a contact".into(),
+            },
+            Item {
+                key: '5',
+                label: "Budgets and spending".into(),
+            },
+            Item {
+                key: '6',
+                label: "Switch or add a profile".into(),
+            },
+            Item {
+                key: '7',
+                label: "Settings, import and export".into(),
+            },
+            Item {
+                key: '8',
+                label: "Check that everything works".into(),
+            },
+            Item {
+                key: 'q',
+                label: "Quit".into(),
+            },
+        ];
+        let Some(index) = menu::choose(&heading, &items)? else {
+            break;
+        };
+        let key = items[index].key;
+        if key == 'q' {
+            break;
+        }
+        let result = match key {
+            '1' => dispatch(Command::Open { demo: false }),
+            '2' => dispatch(Command::Today),
+            '3' => interactive_reply(s, profile.id),
+            '4' => interactive_search(),
+            '5' => dispatch(Command::Budget {
+                command: Some(BudgetCommand::Show { bet: None }),
+            }),
+            '6' => interactive_profile(s, &state.profiles),
+            '7' => interactive_settings(),
+            '8' => dispatch(Command::Doctor),
+            _ => continue,
+        };
+        match result {
+            Ok(answer) => answer.output.print(false, &answer.text),
+            Err(error) => {
+                Output::failure(&error, &["pipeline --help"]).print(false, "");
+            }
+        }
+    }
+    Ok(Answer {
+        output: Output::success(json!({}), &["pipeline"])?,
+        text: "Goodbye.".into(),
+    })
+}
+
+fn interactive_reply(s: &mut Store, profile: i64) -> Result<Answer> {
+    let board = service::board(s, profile)?;
+    let mut waiting: Vec<_> = board
+        .cards
+        .into_iter()
+        .filter(|card| matches!(card.status, Status::Replied | Status::Waiting))
+        .collect();
+    waiting.sort_by_key(|card| {
+        (
+            if card.status == Status::Replied { 0 } else { 1 },
+            card.lead_id,
+        )
+    });
+    if waiting.is_empty() {
+        println!("No one is waiting for a reply.");
+    } else {
+        let rows: Vec<Vec<String>> = waiting
+            .into_iter()
+            .map(|card| {
+                vec![
+                    card.lead_id.to_string(),
+                    card.name,
+                    card.company,
+                    card.status.as_str().to_string(),
+                ]
+            })
+            .collect();
+        println!("People waiting for a reply:");
+        println!(
+            "{}",
+            table(&["ID", "Name", "Company", "Status"], &rows, table_width())
+        );
+    }
+    let lead = prompt("Lead number")?
+        .parse::<i64>()
+        .map_err(|_| usage("Enter the numeric lead ID shown in Today."))?;
+    let kind = prompt(
+        "Reply kind (interested, question, not_now, not_interested, opt_out, out_of_office)",
+    )?;
+    let kind = if kind.trim().is_empty() {
+        ReplyKind::Interested
+    } else {
+        kind.parse()?
+    };
+    let text = prompt("What did they say?")?;
+    let until = prompt("Until date, or leave empty")?;
+    let until = if until.trim().is_empty() {
+        None
+    } else {
+        Some(parse_date(until.trim())?)
+    };
+    let view = service::change_status(
+        s,
+        lead,
+        Status::Replied,
+        Detail::Reply { kind, text, until },
+        crate::today(),
+    )?;
+    lead_answer(view, "Logged the reply.")
+}
+
+fn interactive_search() -> Result<Answer> {
+    let query = prompt("Search contacts for")?;
+    list_contacts(query, ContactFilter::All, 1)
+}
+
+fn interactive_profile(s: &mut Store, profiles: &[crate::model::ProfileView]) -> Result<Answer> {
+    let mut heading = String::from("Profiles:\n");
+    for profile in profiles {
+        heading.push_str(&format!("  {}  {}\n", profile.id, profile.name));
+    }
+    heading.push_str("\nEnter a profile number, or n for a new profile.");
+    let choice = prompt(&heading)?;
+    if choice.eq_ignore_ascii_case("n") {
+        setup_profile(s)?;
+        report_treg();
+        return Ok(Answer {
+            output: Output::success(json!({}), &["pipeline status"])?,
+            text: "Created a profile.".into(),
+        });
+    }
+    let id = choice
+        .parse::<i64>()
+        .map_err(|_| usage("Enter a profile number from the list."))?;
+    let view = service::switch_profile(s, id)?;
+    Ok(Answer {
+        output: Output::success(&view, &["pipeline status"])?,
+        text: format!("Switched to {} ({}).", view.name, view.id),
+    })
+}
+
+fn interactive_settings() -> Result<Answer> {
+    let items = vec![
+        Item {
+            key: '1',
+            label: "Export to Excel".into(),
+        },
+        Item {
+            key: '2',
+            label: "Import version 1.x data".into(),
+        },
+        Item {
+            key: '3',
+            label: "Back".into(),
+        },
+    ];
+    let Some(index) = menu::choose("Settings, import and export", &items)? else {
+        return Ok(Answer {
+            output: Output::success(json!({}), &["pipeline"])?,
+            text: String::new(),
+        });
+    };
+    match items[index].key {
+        '1' => {
+            let path = prompt("Write the workbook to")?;
+            let target = if path.trim().is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(path))
+            };
+            cmd_export(target)
+        }
+        '2' => {
+            let folder = prompt("Old data folder")?;
+            let folder = Path::new(&folder);
+            let plan = import::plan(folder)?;
+            let ok = confirm(&format!(
+                "Import {} profiles, {} bets and {} people from {}?",
+                plan.counts.profiles,
+                plan.counts.bets,
+                plan.counts.people,
+                folder.display()
+            ))?;
+            if !ok {
+                return Ok(Answer {
+                    output: Output::success(json!({}), &["pipeline"])?,
+                    text: "Nothing was imported.".into(),
+                });
+            }
+            let mut s = open_store()?;
+            let report = import::apply(&mut s, &plan)?;
+            Ok(Answer {
+                output: Output::success(&report, &["pipeline contact list"])?,
+                text: "Import finished.".into(),
+            })
+        }
+        _ => Ok(Answer {
+            output: Output::success(json!({}), &["pipeline"])?,
+            text: String::new(),
+        }),
+    }
+}
