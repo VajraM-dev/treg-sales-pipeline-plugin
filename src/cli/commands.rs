@@ -918,8 +918,38 @@ impl Answer {
 
 pub fn execute(cli: Cli) -> Result<Answer> {
     match cli.command {
-        Some(command) => dispatch(command),
+        Some(command) => {
+            // Only a sign for the dashboard, so a problem here does not stop the command.
+            if !io::stdin().is_terminal()
+                && is_plan_work(&command)
+                && let Ok(mut s) = open_store()
+            {
+                let _ = service::plan_work(&mut s, jiff::Timestamp::now());
+            }
+            dispatch(command)
+        }
         None => default_command(),
+    }
+}
+
+/// The commands an agent uses while it carries out a plan.
+fn is_plan_work(command: &Command) -> bool {
+    match command {
+        Command::Plan { command } => matches!(
+            command,
+            Some(
+                PlanCommand::Allocate { .. } | PlanCommand::Step { .. } | PlanCommand::Note { .. }
+            )
+        ),
+        Command::Bet { command } => matches!(command, Some(BetCommand::Check { .. })),
+        Command::Research { command } => matches!(command, ResearchCommand::Run { .. }),
+        Command::Lead { command } => matches!(command, LeadCommand::Fit { .. }),
+        Command::Message { command } => matches!(command, MessageCommand::Save { .. }),
+        Command::Contact { command } => matches!(
+            command,
+            Some(ContactCommand::Add(_) | ContactCommand::Edit(_))
+        ),
+        _ => false,
     }
 }
 
@@ -1677,6 +1707,7 @@ fn cmd_plan(command: PlanCommand) -> Result<Answer> {
         PlanCommand::Wait { wait } => {
             let deadline = Instant::now() + Duration::from_secs(wait);
             loop {
+                service::listening(&mut s, jiff::Timestamp::now())?;
                 if let Some(view) = service::plan(&mut s, profile)?
                     && (view.plan_id != id || view.state != PlanState::Draft)
                 {

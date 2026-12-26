@@ -510,10 +510,10 @@ fn placeholder(key: &str, campaign: &Campaign, target: &Target) -> Option<String
             }
         }
         "company.name" => target.company().map(|company| company.name.clone()),
-        "company.country" => target
+        "company.country_code" => target
             .company()
-            .map(|company| company.country.clone())
-            .filter(|country| !country.trim().is_empty()),
+            .and_then(|company| country_code(&company.country))
+            .map(str::to_string),
         "company.domain" => target.company().and_then(|company| company.domain.clone()),
         "person.name" => target.person().map(|person| person.name.clone()),
         "person.email" => target.email().map(str::to_string),
@@ -608,7 +608,7 @@ fn render_value(
     }
 }
 
-const COMPANY_COUNTRY: &str = "{company.country}";
+const COMPANY_COUNTRY: &str = "{company.country_code}";
 
 fn render_body(
     step: &StepDef,
@@ -620,7 +620,9 @@ fn render_body(
     let mut out = serde_json::Map::new();
     for (name, value) in fields {
         // Not every company has a known country, and the lookup works without it.
-        if value == COMPANY_COUNTRY && placeholder("company.country", campaign, target).is_none() {
+        if value == COMPANY_COUNTRY
+            && placeholder("company.country_code", campaign, target).is_none()
+        {
             continue;
         }
         out.insert(name.clone(), render_value(value, campaign, target, method)?);
@@ -1043,6 +1045,15 @@ fn known_country(value: &str) -> Option<&'static str> {
                 || codes.iter().any(|code| code.eq_ignore_ascii_case(value))
         })
         .map(|(_, name)| *name)
+}
+
+/// The two-letter code, which is what lookups expect.
+fn country_code(value: &str) -> Option<&'static str> {
+    let name = known_country(value)?;
+    COUNTRIES
+        .iter()
+        .find(|(_, known)| *known == name)
+        .and_then(|(codes, _)| codes.first().copied())
 }
 
 fn country_name(value: &str) -> String {

@@ -126,7 +126,11 @@ pub fn state(s: &mut Store, profile: i64, today: Date) -> Result<StateView> {
     let now = Timestamp::now();
     let working = request_store::working_requests(conn)?
         .iter()
-        .any(|request| !stuck(request, now));
+        .any(|request| !stuck(request, now))
+        || (crate::store::plans::newest(conn, profile)?
+            .is_some_and(|plan| plan.state == PlanState::Approved)
+            && request_store::plan_work(conn)?
+                .is_some_and(|at| now.duration_since(at) < SignedDuration::from_mins(10)));
     let agent = if working {
         AgentState::Working
     } else {

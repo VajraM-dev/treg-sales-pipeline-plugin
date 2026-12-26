@@ -9,6 +9,7 @@ use crate::{Error, Kind, Result};
 const REQUEST_COLUMNS: &str = "id, profile_id, action, person_id, campaign_id, text, state, \
     result, created_at, claimed_at, finished_at";
 const HEARTBEAT: &str = "heartbeat";
+const PLAN_WORK: &str = "plan_work";
 
 fn read_request(row: &Row) -> rusqlite::Result<Request> {
     Ok(Request {
@@ -108,8 +109,21 @@ pub fn update_request(tx: &Transaction, request: &Request) -> Result<()> {
     Ok(())
 }
 
+/// When the agent last did something for a plan.
+pub fn plan_work(conn: &Connection) -> Result<Option<jiff::Timestamp>> {
+    saved_time(conn, PLAN_WORK)
+}
+
+pub fn set_plan_work(tx: &Transaction, now: jiff::Timestamp) -> Result<()> {
+    set_meta(tx, PLAN_WORK, &now.to_string())
+}
+
 pub fn heartbeat(conn: &Connection) -> Result<Option<jiff::Timestamp>> {
-    match get_meta(conn, HEARTBEAT)? {
+    saved_time(conn, HEARTBEAT)
+}
+
+fn saved_time(conn: &Connection, key: &str) -> Result<Option<jiff::Timestamp>> {
+    match get_meta(conn, key)? {
         Some(text) => text.parse().map(Some).map_err(|_| {
             Error::new(
                 Kind::Failure,

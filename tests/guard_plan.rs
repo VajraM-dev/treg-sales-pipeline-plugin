@@ -22,7 +22,7 @@ const RECIPES: &str = r#"{"recipes":[
      "save":"email","map":{"email":"/output/email"}}]},
   {"id":"people","title":"Find people","steps":[
     {"id":"search","endpoint":"treg.people.search","for_each":"company","max_calls":1,"rows":5,"max_usd":"0.10",
-     "body":{"company_domain":"{company.domain}","country":"{company.country}","limit":5},
+     "body":{"company_domain":"{company.domain}","country":"{company.country_code}","limit":5},
      "save":"person","list":"/output/people","map":{"name":"/name","country":"/country","location":"/location"}}]}]}"#;
 
 /// The most that one lookup may cost.
@@ -715,8 +715,33 @@ fn find_people_asks_for_the_company_country_when_it_is_known() {
     assert_eq!(report.skipped, 0);
     let bodies = fake.bodies.borrow();
     assert_eq!(bodies.len(), 2);
-    assert_eq!(bodies[0]["country"], "Ireland");
+    assert_eq!(bodies[0]["country"], "IE");
     assert!(bodies[1].get("country").is_none(), "{}", bodies[1]);
+}
+
+#[test]
+fn the_dashboard_shows_when_an_agent_works_on_the_plan() {
+    let (Db { mut s, dir }, a, bets) = two(1);
+    let plan = draft(&mut s, a, &bets).plan_id;
+    let agent = |s: &mut Store| service::state(s, a, crate::today()).unwrap().agent;
+    let step = || {
+        let output = command(dir.path(), &["plan", "note", "Looking at websites"]).output();
+        assert!(output.unwrap().status.success());
+    };
+    assert_eq!(agent(&mut s), AgentState::Away);
+    let wait = command(dir.path(), &["plan", "wait", "--wait", "0"]).output();
+    assert!(wait.unwrap().status.success());
+    assert_eq!(agent(&mut s), AgentState::Listening);
+    service::approve_plan(&mut s, plan, 1_000_000, "dashboard").unwrap();
+    assert_ne!(
+        agent(&mut s),
+        AgentState::Working,
+        "a click is not agent work"
+    );
+    step();
+    assert_eq!(agent(&mut s), AgentState::Working);
+    service::finish_plan(&mut s, plan, "Done").unwrap();
+    assert_ne!(agent(&mut s), AgentState::Working);
 }
 
 #[test]

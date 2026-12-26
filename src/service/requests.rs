@@ -52,6 +52,16 @@ pub(super) fn stuck(request: &Request, now: Timestamp) -> bool {
         .is_some_and(|claimed| now.duration_since(claimed) > SignedDuration::from_secs(600))
 }
 
+/// Called while the agent waits for the approval of a plan, so the dashboard shows it as listening.
+pub fn listening(s: &mut Store, now: Timestamp) -> Result<()> {
+    s.write_keep_revision(|tx| request_store::set_heartbeat(tx, now))
+}
+
+/// Called when the agent works on a plan. The dashboard shows it as working for a while.
+pub fn plan_work(s: &mut Store, now: Timestamp) -> Result<()> {
+    s.write_keep_revision(|tx| request_store::set_plan_work(tx, now))
+}
+
 /// Called every 2 seconds while listening. Records the heartbeat in `meta` and claims the oldest
 /// waiting request. The revision changes only when a request is claimed or returned to the queue.
 pub fn request_claim(s: &mut Store, now: Timestamp) -> Result<Option<RequestView>> {
