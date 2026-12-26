@@ -73,7 +73,8 @@ The database is outside the workspace. If the sandbox blocks it, ask the user to
 
 Do all reading and changing through `pipeline`, with `--json`. The reply has `ok`, `data`, `error` and `next`.
 Exit codes: 0 done, 1 failed, 2 wrong command (read `--help`), 3 the user must decide. On 3, stop and ask.
-Run one `pipeline` command at a time. Long text goes in with `--file PATH` or `--file -`.
+Run one `pipeline` command at a time. Text goes in from a file: `--file`, `--reason-file` or `--note-file`. In a
+command line, a shell changes parts such as `$5`.
 If `pipeline` is not found, use the `setup` skill. Before a command you have not used, read its `--help`.
 
 ## Always

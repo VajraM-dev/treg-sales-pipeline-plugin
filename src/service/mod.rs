@@ -720,6 +720,7 @@ pub(crate) fn view_lead_for(
         let footer = message_footer(&person, rules, &profile, kind, usable);
         MessageView {
             kind,
+            subject: draft.subject.clone(),
             body: draft.body.clone(),
             fact_text: draft.fact_text.clone(),
             footer,

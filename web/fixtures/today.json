@@ -50,6 +50,7 @@
       },
       "message": {
         "kind": "answer",
+        "subject": "",
         "body": "Hi Ines,\n\nGood question. Refunds are where I would keep a person in charge. The tool gathers the booking, the fare rules and the customer’s message, then suggests an answer. Your team approves it.\n\nCould you share two or three typical refund cases with the names removed? I will show you what it does with them on a short call.",
         "fact_text": "Refunds",
         "footer": []
@@ -148,6 +149,7 @@
       "reply": null,
       "message": {
         "kind": "followup",
+        "subject": "",
         "body": "Hi Owen,\n\nOne thought to add to my last note. With a second warehouse open, the first few weeks of stock data are usually enough to see where the spreadsheet plan drifts.\n\nWould it help if I showed you what that check looks like?",
         "fact_text": "a second warehouse open",
         "footer": [
@@ -253,6 +255,7 @@
       "reply": null,
       "message": {
         "kind": "first",
+        "subject": "A question about order entry",
         "body": "Hi Mara,\n\nI saw Harbour & Pine is hiring four order-desk coordinators this month. Is most of that work re-keying orders that arrive by email?\n\nI build tools that read those orders and prepare them for your team to check, so people only handle the exceptions.\n\nWould a 15-minute look at how it could work on your orders be useful?",
         "fact_text": "hiring four order-desk coordinators",
         "footer": [
@@ -349,6 +352,7 @@
       "reply": null,
       "message": {
         "kind": "first",
+        "subject": "A question about order entry",
         "body": "Hi Tom,\n\nI read that Alder is moving to a new finance system in April. Will supplier invoices still be matched by hand when it goes live?\n\nI build tools that match invoices to orders and pass only the mismatches to your team.\n\nIs that worth a short conversation before the switch?",
         "fact_text": "moving to a new finance system in April",
         "footer": [

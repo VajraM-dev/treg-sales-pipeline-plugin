@@ -168,7 +168,7 @@ pub fn undo(s: &mut Store, profile: i64) -> Result<String> {
                 } else {
                     tx.execute(
                         "INSERT INTO messages(id, lead_id, kind, body, fact_text, created_at,
-                         sent_at, sent_body) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                         sent_at, sent_body, subject) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                         params![
                             message.id,
                             message.lead_id,
@@ -178,6 +178,7 @@ pub fn undo(s: &mut Store, profile: i64) -> Result<String> {
                             message.created_at,
                             message.sent_at,
                             message.sent_body,
+                            message.subject,
                         ],
                     )?;
                 }

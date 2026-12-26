@@ -128,6 +128,16 @@ The same guards as the other routes apply.
 - **Today detail**, the side column: Why now with every signal; Why this person; Our guess, only when there is one; "About": fit, industry, size, city and country, website, email check, where they were found and when, and any warning; then History. A section without content is left out. Never show "Not recorded yet".
 - **Export** buttons on Today ("Export today") and Pipeline ("Export pipeline").
 
+## Added after the first user journey
+
+- A first message has a **subject**: `messages.subject`, `MessageView.subject`, `message save --subject-file`, a field with "Copy subject" on Today, and a column in both exports. A save without a subject keeps the old one.
+- In an approved plan, lookups for a person skip anyone without a fit reason, because nobody judged them yet.
+- `pipeline campaign fact <campaign> <company> --file` saves a dated fact before anyone is found there. Unknown keys in contact and fact files are refused.
+- `plan allocate`, `plan note`, `plan step` and `lead fit` read their text from a file.
+- The plan page lists each campaign's companies, with those dropped and why: GET `/api/bets/{id}/companies`.
+- The first shares are rounded down to whole cents. The menu counts the same people as Today.
+- A lookup that was held before approval and ends up cheaper frees that earlier-approved money for its campaign. This is money a person already approved.
+
 ## Tasks
 
 | Task | Who | Files |

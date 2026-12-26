@@ -215,6 +215,19 @@ function messageBlockReason(lead) {
   return null;
 }
 
+async function copySubject(text) {
+  if (!text.trim()) {
+    toast('Write a subject first.');
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(text.trim());
+    toast('Subject copied.');
+  } catch (e) {
+    toast('Could not copy the subject.');
+  }
+}
+
 async function copyAddress(email) {
   try {
     await navigator.clipboard.writeText(email);
@@ -646,6 +659,7 @@ function viewNeedsRefresh(before, after) {
     lead.missing,
     lead.email,
     lead.message ? lead.message.kind : null,
+    lead.message ? lead.message.subject : null,
     lead.message ? lead.message.fact_text : null,
     lead.message ? lead.message.footer : null,
     lead.checks || []
@@ -693,7 +707,7 @@ function renderToday() {
     if (entry.group !== group) {
       group = entry.group;
       const more = group === 'First message' && S.today.first_messages.length > S.today.suggested_today;
-      rail.append(el('h2', {}, group, more && el('span', {}, `Suggested today: ${S.today.suggested_today}`)));
+      rail.append(el('h2', {}, group, more && el('span', {}, `Suggested today: ${S.today.suggested_today}, from your weekly goal`)));
     }
     const lead = entry.lead;
     rail.append(el('button', {
@@ -704,6 +718,9 @@ function renderToday() {
         S.externalLead = null;
         S.selected = lead.lead_id;
         renderToday();
+        // On a phone the message is below the list.
+        const heading = $('#today .det h1');
+        if (heading && heading.getBoundingClientRect().top > window.innerHeight * 0.6) heading.scrollIntoView({ block: 'start' });
       }
     }, el('b', {}, lead.name), el('span', {}, lead.company), el('span', {}, lead.line)));
   }
@@ -794,6 +811,18 @@ function renderTodayDetail(det, lead, external) {
   });
   const leftLabel = lead.reply ? 'Your answer' : msg && msg.kind === 'followup' ? 'Your follow-up' : msg && msg.kind === 'answer' ? 'Your answer' : 'Your first message';
   paper.append(el('div', { class: 'to' }, el('span', {}, leftLabel), el('span', {}, 'Click the text to edit')));
+  // A follow-up or an answer goes into the same conversation, so only the first message has a subject.
+  const subject = msg && msg.kind === 'first' && !lead.reply
+    ? el('input', { id: 'subject', type: 'text', maxlength: '150', placeholder: 'Write a subject', autocomplete: 'off' })
+    : null;
+  if (subject) {
+    subject.value = msg.subject || '';
+    paper.append(el('div', { class: 'subject' },
+      el('label', { for: 'subject' }, 'Subject'),
+      subject,
+      el('button', { type: 'button', class: 'btn s', onclick: () => copySubject(subject.value) }, 'Copy subject')
+    ));
+  }
 
   const body = el('div', {
     class: 'body',
@@ -821,6 +850,26 @@ function renderTodayDetail(det, lead, external) {
     body.setAttribute('placeholder', 'Write a message, or ask Claude');
   }
   if (msg) appendHighlighted(body, msg.body || '', msg.fact_text || '');
+  if (subject) {
+    subject.addEventListener('change', () => {
+      const current = lead.message;
+      if (!current || subject.value.trim() === (current.subject || '')) return;
+      // "I sent it" waits for this, because a save after it would start another message.
+      const before = body._saving || Promise.resolve();
+      body._saving = before.then(async () => {
+        try {
+          const fresh = await api('POST', `/api/leads/${lead.lead_id}/message`, { body: messageText(body), subject: subject.value });
+          if (!isLoadedLead(lead)) return null;
+          toast('Subject saved.', [], undoLast);
+          lastChangedLead = lead.lead_id;
+          return rememberLead(fresh, lead);
+        } catch (e) {
+          toast(e.message);
+          return null;
+        }
+      });
+    });
+  }
   body.addEventListener('focus', () => { S.editing = true; });
   body.addEventListener('blur', () => {
     S.editing = false;
@@ -1243,6 +1292,7 @@ function renderDraftPlan(box, plan) {
   const form = el('form', { class: 'card approve' },
     el('h2', {}, 'Your decision'),
     el('ul', {},
+      plan.campaigns.length > 1 && el('li', {}, 'Half the budget is shared equally at first. Claude then gives more to the campaign that finds the best people.'),
       el('li', {}, 'Stops when the budget is used or no good companies are left.'),
       el('li', {}, 'Never sends anything. Never spends more than you approve.')
     ),
@@ -1279,6 +1329,40 @@ async function approvePlan(plan, value) {
   }
 }
 
+// Which campaigns have their companies open, because the page is drawn again while Claude works.
+const openCompanies = new Set();
+
+function companyList(c) {
+  if (!c.companies) return null;
+  const list = el('ul', { class: 'cos' });
+  const box = el('details', {}, el('summary', {}, 'Which companies, and why'), list);
+  const load = async () => {
+    try {
+      const companies = await api('GET', `/api/bets/${c.campaign_id}/companies`);
+      clear(list);
+      const order = x => (x.fit === true ? 0 : x.fit === null ? 1 : 2);
+      for (const x of companies.sort((a, b) => order(a) - order(b))) {
+        const word = x.fit === true ? 'Fits' : x.fit === false ? 'Dropped' : 'Not checked yet';
+        list.append(el('li', {},
+          el('span', { class: 'chip' + (x.fit === true ? ' y' : x.fit === false ? ' n' : '') }, word),
+          el('div', {}, el('b', {}, x.name), el('span', {}, [x.city, x.country].filter(Boolean).join(', ')), x.fit_reason && el('p', {}, x.fit_reason))
+        ));
+      }
+    } catch (e) {
+      clear(list);
+      list.append(el('li', {}, e.message));
+    }
+  };
+  box.addEventListener('toggle', () => {
+    if (box.open) {
+      openCompanies.add(c.campaign_id);
+      load();
+    } else openCompanies.delete(c.campaign_id);
+  });
+  if (openCompanies.has(c.campaign_id)) box.open = true;
+  return box;
+}
+
 function planCampaigns(plan) {
   const box = el('section', {}, el('h2', {}, 'Campaigns'));
   for (const c of plan.campaigns) {
@@ -1287,11 +1371,11 @@ function planCampaigns(plan) {
       [c.companies, c.companies === 1 ? 'company found' : 'companies found'],
       [c.companies_fit, 'that fit'],
       [c.people, c.people === 1 ? 'person' : 'people'],
-      [c.ready, 'ready to email'],
+      [c.ready, 'with a checked email'],
       [planUsd(c.charged_micro), 'spent'],
       [planUsd(c.allocated_micro), 'set aside']
     ]) numbers.append(el('div', {}, el('b', {}, value), el('span', {}, label)));
-    box.append(el('article', { class: 'card' }, el('h3', {}, c.title), numbers));
+    box.append(el('article', { class: 'card' }, el('h3', {}, c.title), numbers, companyList(c)));
   }
   return box;
 }
@@ -1341,8 +1425,8 @@ function renderRunningPlan(box, plan) {
 function renderEndedPlan(box, plan) {
   const ready = plan.campaigns.reduce((sum, c) => sum + c.ready, 0);
   const next = ready
-    ? `${ready} ${ready === 1 ? 'person is' : 'people are'} ready to email. Open Today to read, edit and send.`
-    : 'Nobody is ready to email.';
+    ? `${ready} ${ready === 1 ? 'person has' : 'people have'} a checked email. Open Today to read, edit and send.`
+    : 'Nobody with a checked email was found.';
   box.append(
     planHead(plan.state === 'finished' ? 'The plan is finished' : 'The plan was stopped', plan.ended_at && `Ended ${fmtMoment(plan.ended_at)}`),
     el('section', { class: 'card money', 'aria-label': 'Result' },

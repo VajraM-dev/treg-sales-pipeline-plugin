@@ -213,8 +213,8 @@ fn today(s: &mut Store, profile: i64) -> Result<Vec<u8>> {
             } else {
                 (lead.email, lead.message)
             };
-            let (body, footer) = message
-                .map(|message| (message.body, message.footer.join("\n")))
+            let (subject, body, footer) = message
+                .map(|message| (message.subject, message.body, message.footer.join("\n")))
                 .unwrap_or_default();
             rows.push(vec![
                 lead.name,
@@ -226,6 +226,7 @@ fn today(s: &mut Store, profile: i64) -> Result<Vec<u8>> {
                 lead.line,
                 lead.why_person,
                 lead.guess,
+                subject,
                 body,
                 footer,
                 lead.bet,
@@ -242,6 +243,7 @@ fn today(s: &mut Store, profile: i64) -> Result<Vec<u8>> {
         "Why now",
         "Why this person",
         "Our guess",
+        "Subject",
         "Message",
         "Lines to add",
         "Campaign",
@@ -262,10 +264,10 @@ fn pipeline(s: &mut Store, profile: i64) -> Result<Vec<u8>> {
             .iter()
             .find(|route| route.kind == RouteKind::Email)
             .filter(|_| !blocked.contains(&lead.lead_id));
-        let message = lead
+        let (subject, message) = lead
             .message
             .filter(|_| !blocked.contains(&lead.lead_id))
-            .map(|message| message.body)
+            .map(|message| (message.subject, message.body))
             .unwrap_or_default();
         rows.push(vec![
             lead.name,
@@ -280,6 +282,7 @@ fn pipeline(s: &mut Store, profile: i64) -> Result<Vec<u8>> {
             lead.missing.unwrap_or(lead.next_step),
             fit_word(lead.fit).into(),
             lead.fit_reason,
+            subject,
             message,
             lead.bet,
         ]);
@@ -295,6 +298,7 @@ fn pipeline(s: &mut Store, profile: i64) -> Result<Vec<u8>> {
         "Next step or what is missing",
         "Fit",
         "Fit reason",
+        "Subject",
         "Message",
         "Campaign",
     ];

@@ -43,7 +43,8 @@ CREATE TABLE leads(id INTEGER PRIMARY KEY, campaign_id INTEGER NOT NULL REFERENC
   close_reason TEXT, deal_minor INTEGER, deal_currency TEXT, UNIQUE(campaign_id,person_id)) STRICT;
 CREATE TABLE messages(id INTEGER PRIMARY KEY, lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
   kind TEXT NOT NULL CHECK(kind IN ('first','followup','answer')), body TEXT NOT NULL,
-  fact_text TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, sent_at TEXT, sent_body TEXT) STRICT;
+  fact_text TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, sent_at TEXT, sent_body TEXT,
+  subject TEXT NOT NULL DEFAULT '') STRICT;
 CREATE UNIQUE INDEX one_draft ON messages(lead_id) WHERE sent_at IS NULL;
 CREATE TABLE events(id INTEGER PRIMARY KEY, profile_id INTEGER NOT NULL REFERENCES profiles(id),
   person_id INTEGER REFERENCES people(id) ON DELETE CASCADE, lead_id INTEGER REFERENCES leads(id) ON DELETE CASCADE,

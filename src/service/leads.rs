@@ -113,6 +113,19 @@ pub fn change_status(
 
 /// An empty `fact_text` keeps the saved one while the new body still contains it.
 pub fn save_message(s: &mut Store, lead_id: i64, body: &str, fact_text: &str) -> Result<LeadView> {
+    save_message_with(s, lead_id, None, body, fact_text)
+}
+
+/// Without a subject, the saved one stays.
+pub fn save_message_with(
+    s: &mut Store,
+    lead_id: i64,
+    subject: Option<&str>,
+    body: &str,
+    fact_text: &str,
+) -> Result<LeadView> {
+    // A subject is one line.
+    let subject = subject.map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "));
     if body.trim().is_empty() {
         return Err(usage("Write a message first."));
     }
@@ -139,6 +152,9 @@ pub fn save_message(s: &mut Store, lead_id: i64, body: &str, fact_text: &str) ->
                 let previous_fact = message.fact_text.clone();
                 message.kind = message_kind(&lead);
                 message.body = body.to_string();
+                if let Some(subject) = subject {
+                    message.subject = subject;
+                }
                 message.fact_text = if fact_text.is_empty() {
                     if keep { previous_fact } else { String::new() }
                 } else {
@@ -157,6 +173,7 @@ pub fn save_message(s: &mut Store, lead_id: i64, body: &str, fact_text: &str) ->
                     created_at: super::now(),
                     sent_at: None,
                     sent_body: None,
+                    subject: subject.unwrap_or_default(),
                 };
                 let id = messages::insert_message(tx, &message)?;
                 Message { id, ..message }

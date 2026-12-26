@@ -954,7 +954,7 @@ test('a running plan shows the step, the money, each campaign and what happened'
   await expect(box.locator('.money')).toContainText('$8.75 left');
   expect(await box.locator('progress').evaluate(n => n.position)).toBeCloseTo(0.12);
   const numbers = box.locator('.card', { hasText: 'Order desks at wholesalers' }).locator('.nums > div');
-  await expect(numbers).toHaveText(['14companies found', '9that fit', '12people', '6ready to email', '$0.90spent', '$4.00set aside']);
+  await expect(numbers).toHaveText(['14companies found', '9that fit', '12people', '6with a checked email', '$0.90spent', '$4.00set aside']);
   await expect(box.locator('.log li')).toHaveCount(2);
   await expect(box.locator('.log')).toContainText('Moved $1.00 here');
 });
@@ -998,7 +998,7 @@ for (const [state, title] of [['finished', 'The plan is finished'], ['stopped', 
     await expect(box.locator('h1')).toHaveText(title);
     if (plan.summary) await expect(box).toContainText(plan.summary);
     await expect(box).toContainText('$1.20 spent of $10.00');
-    await expect(box).toContainText('7 people are ready to email');
+    await expect(box).toContainText('7 people have a checked email');
     await expect(page.locator('#notice')).toBeHidden();
     await box.getByRole('button', { name: 'Go to Today' }).click();
     await expect(heading(page)).toHaveText('Ines Fabre');
@@ -1081,7 +1081,7 @@ test('Today lists all ready people and suggests how many to write to', async ({ 
   await page.goto(app.url);
   await expect(page.locator('.rail h1')).toHaveText('10 people today');
   await expect(page.locator('.rail .q')).toHaveCount(10);
-  await expect(page.locator('.rail h2').last()).toHaveText('First messageSuggested today: 1');
+  await expect(page.locator('.rail h2').last()).toHaveText('First messageSuggested today: 1, from your weekly goal');
   today.suggested_today = 8;
   await page.reload();
   await expect(page.locator('.rail h2').last()).toHaveText('First message');
@@ -1157,3 +1157,48 @@ for (const width of [1280, 390]) {
     }
   });
 }
+
+test('a first message has a subject to edit and copy, and it is saved before sending', async ({ page, context, app }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const lead = app.db.today.first_messages[0];
+  lead.message.subject = 'Order entry';
+  await open(page, app);
+  await expect(page.locator('#subject')).toHaveCount(0); // a reply comes first in the list
+  await page.locator('.rail .q', { hasText: lead.name }).click();
+  await expect(page.locator('#subject')).toHaveValue('Order entry');
+  await page.locator('#subject').fill('How you enter orders');
+  await page.getByRole('button', { name: 'I sent it' }).click();
+  await expect.poll(() => posted(app, `/api/leads/${lead.lead_id}/sent`)).toHaveLength(1);
+  const order = app.requests.filter(r => r.path.startsWith(`/api/leads/${lead.lead_id}/`)).map(r => r.path.split('/').pop());
+  expect(order).toEqual(['message', 'sent']);
+  expect(posted(app, `/api/leads/${lead.lead_id}/message`)[0].body).toEqual({ body: lead.message.body, subject: 'How you enter orders' });
+});
+
+test('the plan names its companies and why some were dropped', async ({ page, app }) => {
+  setPlan(app, 'approved');
+  app.db.companies = [
+    { company_id: 2, name: 'Bluefen Travel', city: '', country: 'Ireland', fit: false, fit_reason: 'Sells only to consumers.' },
+    { company_id: 1, name: 'Kestrel Foods', city: 'Cork', country: 'Ireland', fit: true, fit_reason: 'Takes orders by phone.' }
+  ];
+  await open(page, app);
+  await nav(page, 'Plan');
+  await page.getByText('Which companies, and why').first().click();
+  const items = page.locator('.cos').first().locator('li');
+  await expect(items).toHaveCount(2);
+  await expect(items.first()).toContainText('Kestrel Foods');
+  await expect(items.last()).toContainText('Dropped');
+  await expect(items.last()).toContainText('Sells only to consumers.');
+  app.db.plan.charged_micro += 10000; // Claude goes on working, and the list stays open
+  app.db.state.revision += 1;
+  await page.waitForTimeout(2800);
+  await expect(items).toHaveCount(2);
+});
+
+test('on a phone, choosing a person on Today shows their message', async ({ page, app }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, app);
+  const name = app.db.today.first_messages[0].name;
+  await page.locator('.rail .q', { hasText: name }).click();
+  await expect(page.locator('#today .det h1')).toHaveText(name);
+  await expect(page.locator('#today .det h1')).toBeInViewport();
+});

@@ -191,6 +191,7 @@ async function start() {
       if (p === '/api/today') return db.today;
       if (p === '/api/board') return db.board;
       if (p === '/api/plan') return db.plan;
+      if ((m = p.match(/^\/api\/bets\/(\d+)\/companies$/))) return db.companies || [];
       if (p === '/api/bets') return db.bets;
       if (p === '/api/contacts') return contacts(url.searchParams);
       if ((m = p.match(/^\/api\/contacts\/(\d+)$/))) return contact(Number(m[1])) || undefined;

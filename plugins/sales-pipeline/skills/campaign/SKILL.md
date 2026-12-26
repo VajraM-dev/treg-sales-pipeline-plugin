@@ -12,11 +12,12 @@ offers. The user should always know what is happening, what comes next and what 
 
 Do all reading and changing through `pipeline`, with `--json`. The reply has `ok`, `data`, `error` and `next`.
 Exit codes: 0 done, 1 failed, 2 wrong command (read `--help`), 3 the user must decide. On 3, stop and ask.
-Run one `pipeline` command at a time. Long text goes in with `--file PATH` or `--file -`.
+Run one `pipeline` command at a time. Text goes in from a file: `--file`, `--reason-file` or `--note-file`. In a
+command line, a shell changes parts such as `$5`.
 If `pipeline` is not found, use the `setup` skill. Before a command you have not used, read its `--help`.
 
-Start with `pipeline status --json` and `pipeline plan show --json`. If a plan is already running, continue it from
-its current step.
+Start with `pipeline status --json` and `pipeline plan show --json`. Without a profile, use the `setup` skill first. If a
+plan is already running, continue it from its current step.
 
 ## 1. Ask what they sell
 
@@ -50,17 +51,21 @@ balance. Create the plan with `pipeline plan create`. Then tell the user, in thi
 
 - the campaigns, in one line each
 - the five steps of the plan, and that you run all of them without asking again
-- the amount, roughly how many people it can reach, and that the program cannot go over it
+- the amount, roughly how many people it can reach, and that the program cannot go over it. Half is shared equally
+  at first; you move the rest to what works
 - that you stop when the money is used or no good companies are left
 - that nothing is sent: they read, edit and send every message
 - what they do now: open the Plan page (`pipeline open`, in the background), check the amount, press "Approve and start"
 
 Then run `pipeline plan wait --wait 1500 --json` in the background, and start it again if it ends without an answer.
+If it returns a stopped plan, the user said no: ask what to change, and create a new plan.
 
 ## 4. Run it to the end on your own
 
-After approval, do not stop to ask, unless something fails that only the user can fix. Mark each step with
-`pipeline plan step <number> doing` and `done --note "<what came out>"`. Use `pipeline plan note` for anything the
+After approval, do not stop to ask, unless something fails that only the user can fix. A campaign that used up its
+share is not such a case: give it more with `pipeline plan allocate`, or go on with another one. Mark each step with
+`pipeline plan step <number> doing`, then `done` with a note on what came out. In a later round, mark it `doing` again
+and update the note with the new totals. Use `pipeline plan note` for anything the
 user would want to know, such as why you changed the search words. They follow it on the Plan page.
 
 Work in rounds. In each round, for every campaign that still has money:
@@ -68,12 +73,13 @@ Work in rounds. In each round, for every campaign that still has money:
 1. **Find companies.** `pipeline research run find_companies`, 10 at a time. When a search brings nothing new, change
    the segment to another word for the same kind of company and search again.
 2. **Check the companies, free.** Give the new ones from `pipeline campaign companies` to `company-researcher`
-   subagents. Save each verdict with `pipeline campaign check`. The program does not buy people for a company that is
+   subagents. Save each verdict with `pipeline campaign check`, and each dated fact with `pipeline campaign fact`. The program does not buy people for a company that is
    not checked, so check first. When unsure, it is `no`: people cost more than companies.
 3. **Find people.** `find_people`. Then give the companies back to the researchers with the names found, to confirm
    who still works there and who owns the problem. Judge everyone with
-   `pipeline lead fit`: `yes`, `maybe` or `no`, always with a reason, and for `yes` and `maybe` also `--why-person`
-   (why them, in one sentence) and `--guess` (what we think troubles them; it is shown as a guess).
+   `pipeline lead fit <lead> <yes|maybe|no> --file`: always with a `reason`, and for `yes` and `maybe` also
+   `why_person` (why them, in one sentence) and `guess` (what we think troubles them; it is shown as a guess). The
+   program does not buy an email for someone who was not judged.
    Do not guess from a name whether someone is a man or a woman: write "they" or leave it out.
    One person for each company is enough at first. Mark the others `no` with the reason that a colleague comes first.
 4. **Find emails.** `find_emails`, only after fit is set. If the check does not confirm an address, try the next best
@@ -83,7 +89,7 @@ Work in rounds. In each round, for every campaign that still has money:
    reason the user understands. Leave a weak campaign without more money. Give each one a fair first round before
    you judge it.
 
-Save dated facts you find with `pipeline contact edit --file`, each with its link and date. No link, no fact.
+No link and date, no fact. When every search returns only zeros, the program has asked it before: change the words.
 
 **Use the budget.** Keep going until the money left is less than the next useful lookup costs, or two searches in a
 row with different words bring no good company in any campaign. Reaching the weekly target is not a reason to stop.

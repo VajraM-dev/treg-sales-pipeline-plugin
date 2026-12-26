@@ -379,6 +379,18 @@ pub enum BetCommand {
         reason_file: Option<String>,
     },
     #[command(
+        about = "Save a dated fact about a company",
+        after_help = "Example:\n  pipeline campaign fact 1 12 --file fact.json\n\nThe file:\n  {\"fact\":\"\",\"label\":\"News\",\"url\":\"https://\",\"dated_on\":\"2027-01-12\"}"
+    )]
+    Fact {
+        campaign: String,
+        /// The company number, from: pipeline campaign companies.
+        company: i64,
+        /// Read a JSON object from this path, or - for standard input.
+        #[arg(long, value_name = "PATH")]
+        file: String,
+    },
+    #[command(
         about = "Add an opportunity",
         after_help = "Example:\n  pipeline campaign opportunity --text \"New depot\" --url https://sample.example/news --date 2027-01-12"
     )]
@@ -439,7 +451,10 @@ pub enum PlanCommand {
         campaign: String,
         usd: String,
         #[arg(long)]
-        reason: String,
+        reason: Option<String>,
+        /// Read it from this path, or - for standard input.
+        #[arg(long = "reason-file")]
+        reason_file: Option<String>,
     },
     #[command(
         about = "Record how far a step is",
@@ -451,13 +466,19 @@ pub enum PlanCommand {
         state: StepState,
         #[arg(long)]
         note: Option<String>,
+        /// Read it from this path, or - for standard input.
+        #[arg(long = "note-file")]
+        note_file: Option<String>,
     },
     #[command(
         about = "Add a line to what happened",
         after_help = "Example:\n  pipeline plan note \"Most sites have no team page\" --campaign 1"
     )]
     Note {
-        text: String,
+        text: Option<String>,
+        /// Read it from this path, or - for standard input.
+        #[arg(long)]
+        file: Option<String>,
         #[arg(long, alias = "bet")]
         campaign: Option<String>,
     },
@@ -582,7 +603,7 @@ pub enum ContactCommand {
     Add(ContactArgs),
     #[command(
         about = "Update a known contact",
-        after_help = "Example:\n  pipeline contact edit --file contact.json"
+        after_help = "Example:\n  pipeline contact edit --file contact.json\n\nThe file, where empty details keep their value:\n  {\"name\":\"\",\"role\":\"\",\"city\":\"\",\"country\":\"\",\"company\":\"\",\"domain\":\"\",\"industry\":\"\",\"size\":\"\",\n   \"routes\":[{\"kind\":\"email\",\"value\":\"\",\"consent_source\":null,\"consent_on\":null}],\n   \"signals\":[{\"fact\":\"\",\"label\":\"News\",\"url\":\"https://\",\"dated_on\":\"2027-01-12\"}],\n   \"source_label\":\"\",\"source_url\":\"\",\"found_on\":\"2027-01-12\"}"
     )]
     Edit(ContactArgs),
     #[command(
@@ -782,6 +803,9 @@ pub enum LeadCommand {
         guess: Option<String>,
         #[arg(long = "why-person")]
         why_person: Option<String>,
+        /// Read "reason", "why_person" and "guess" as a JSON object from this path, or - for standard input.
+        #[arg(long)]
+        file: Option<String>,
     },
 }
 
@@ -793,6 +817,10 @@ pub enum MessageCommand {
     )]
     Save {
         lead: i64,
+        #[arg(long)]
+        subject: Option<String>,
+        #[arg(long = "subject-file")]
+        subject_file: Option<String>,
         #[arg(long)]
         body: Option<String>,
         /// Read the message from this path, or - for standard input.
@@ -941,7 +969,10 @@ fn is_plan_work(command: &Command) -> bool {
                 PlanCommand::Allocate { .. } | PlanCommand::Step { .. } | PlanCommand::Note { .. }
             )
         ),
-        Command::Bet { command } => matches!(command, Some(BetCommand::Check { .. })),
+        Command::Bet { command } => matches!(
+            command,
+            Some(BetCommand::Check { .. } | BetCommand::Fact { .. })
+        ),
         Command::Research { command } => matches!(command, ResearchCommand::Run { .. }),
         Command::Lead { command } => matches!(command, LeadCommand::Fit { .. }),
         Command::Message { command } => matches!(command, MessageCommand::Save { .. }),
@@ -1473,7 +1504,11 @@ fn cmd_bet(command: BetCommand) -> Result<Answer> {
                 "Created suggested campaign {} ({}).",
                 view.title, view.campaign_id
             );
-            Answer::new(view, &["pipeline budget approve ID USD"], text)
+            Answer::new(
+                view,
+                &["pipeline plan create --campaign ID --budget USD"],
+                text,
+            )
         }
         BetCommand::Update { bet, new } => {
             let mut s = open_store()?;
@@ -1532,6 +1567,21 @@ fn cmd_bet(command: BetCommand) -> Result<Answer> {
             let view = service::set_company_fit(&mut s, id, company, fit == "yes", &reason)?;
             let text = format!("{} fits: {}.", view.name, fit_text(view.fit));
             Answer::new(view, &["pipeline campaign companies ID"], text)
+        }
+        BetCommand::Fact {
+            campaign,
+            company,
+            file,
+        } => {
+            let new = read_json(&file)?;
+            let mut s = open_store()?;
+            let id = resolve_campaign(&mut s, &campaign)?;
+            service::add_company_fact(&mut s, id, company, new)?;
+            Answer::new(
+                json!({}),
+                &["pipeline campaign companies ID"],
+                "Saved the fact.",
+            )
         }
         BetCommand::Opportunity {
             text,
@@ -1728,7 +1778,9 @@ fn cmd_plan(command: PlanCommand) -> Result<Answer> {
             campaign,
             usd,
             reason,
+            reason_file,
         } => {
+            let reason = optional_text(reason, reason_file)?.unwrap_or_default();
             let campaign = resolve_campaign(&mut s, &campaign)?;
             let micro = crate::rules::parse_usd(&usd)?;
             plan_answer(service::allocate(&mut s, campaign, micro, &reason)?, next)
@@ -1737,11 +1789,17 @@ fn cmd_plan(command: PlanCommand) -> Result<Answer> {
             number,
             state,
             note,
+            note_file,
         } => {
-            let note = note.unwrap_or_default();
+            let note = optional_text(note, note_file)?.unwrap_or_default();
             plan_answer(service::plan_step(&mut s, id, number, state, &note)?, next)
         }
-        PlanCommand::Note { text, campaign } => {
+        PlanCommand::Note {
+            text,
+            file,
+            campaign,
+        } => {
+            let text = optional_text(text, file)?.unwrap_or_default();
             let campaign = campaign
                 .map(|campaign| resolve_campaign(&mut s, &campaign))
                 .transpose()?;
@@ -2040,18 +2098,31 @@ fn cmd_lead(command: LeadCommand) -> Result<Answer> {
             reason,
             guess,
             why_person,
+            file,
         } => {
+            let from_file = match file {
+                Some(path) => read_json::<FitText>(&path)?,
+                None => FitText::default(),
+            };
             let view = service::set_fit(
                 &mut s,
                 lead,
                 fit,
-                &reason.unwrap_or_default(),
-                &guess.unwrap_or_default(),
-                &why_person.unwrap_or_default(),
+                &reason.unwrap_or(from_file.reason),
+                &guess.unwrap_or(from_file.guess),
+                &why_person.unwrap_or(from_file.why_person),
             )?;
             lead_answer(view, "Updated the fit.")
         }
     }
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct FitText {
+    reason: String,
+    guess: String,
+    why_person: String,
 }
 
 fn lead_answer(view: crate::model::LeadView, message: &str) -> Result<Answer> {
@@ -2069,6 +2140,8 @@ fn cmd_message(command: MessageCommand) -> Result<Answer> {
     match command {
         MessageCommand::Save {
             lead,
+            subject,
+            subject_file,
             body,
             file,
             fact,
@@ -2084,7 +2157,9 @@ fn cmd_message(command: MessageCommand) -> Result<Answer> {
                 (None, None) => String::new(),
             };
             let mut s = open_store()?;
-            let view = service::save_message(&mut s, lead, &body, &fact_text)?;
+            let subject = optional_text(subject, subject_file)?;
+            let view =
+                service::save_message_with(&mut s, lead, subject.as_deref(), &body, &fact_text)?;
             lead_answer(view, "Saved the draft.")
         }
         MessageCommand::Show { lead } => {
@@ -2137,7 +2212,11 @@ fn cmd_research(command: ResearchCommand) -> Result<Answer> {
                 estimate.calls,
                 plural(estimate.calls, "call", "calls")
             );
-            Answer::new(estimate, &["pipeline budget approve ID USD"], text)
+            Answer::new(
+                estimate,
+                &["pipeline plan create --campaign ID --budget USD"],
+                text,
+            )
         }
         ResearchCommand::Run { recipe, bet, rows } => {
             let mut s = open_store()?;
@@ -2198,7 +2277,11 @@ fn cmd_budget(command: BudgetCommand) -> Result<Answer> {
                 )
             } else {
                 let text = render_bets(&view);
-                Answer::new(view, &["pipeline budget approve ID USD"], text)
+                Answer::new(
+                    view,
+                    &["pipeline plan create --campaign ID --budget USD"],
+                    text,
+                )
             }
         }
         BudgetCommand::Approve { bet, usd } => {
@@ -2919,11 +3002,7 @@ fn menu_loop(s: &mut Store) -> Result<Answer> {
         };
         let state = service::state(s, profile.id, crate::today())?;
         let today = service::today(s, profile.id, crate::today())?;
-        let first = today
-            .first_messages
-            .len()
-            .min(today.suggested_today as usize);
-        let total = today.replies.len() + today.followups.len() + first;
+        let total = today.replies.len() + today.followups.len() + today.first_messages.len();
         let plan = service::plan(s, profile.id)?;
         let waiting = today.replies.len();
         let mut heading = format!(

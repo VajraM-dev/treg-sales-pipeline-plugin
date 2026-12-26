@@ -78,3 +78,16 @@ progress{appearance:none;display:block;width:100%;height:10px;margin:6px 0;borde
 .req b{font-weight:600}
 .req span{color:var(--soft)}
 .req.failed span{color:var(--warn);font-weight:600}
+.subject{padding:11px 24px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:center}
+.subject label{color:var(--soft);font-size:14px}
+.subject input{flex:1;min-width:0;border:1px solid transparent;border-radius:8px;background:none;padding:7px 9px;font-weight:600}
+.subject input:hover,.subject input:focus{border-color:#cbbac4;background:var(--white)}
+details{margin-top:14px}
+summary{cursor:pointer;color:var(--berry);font-weight:600;font-size:15px}
+.cos{list-style:none;margin:10px 0 0;padding:0}
+.cos li{display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--line)}
+.cos .chip{flex:none;min-width:118px;text-align:center}
+.cos b{font-weight:600;margin-right:8px}
+.cos span:not(.chip){color:var(--soft);font-size:14px}
+.cos p{margin:2px 0 0;font-size:15px}
+@media (max-width:640px){.subject{flex-wrap:wrap;padding:11px 16px}.cos li{flex-direction:column;gap:6px}}

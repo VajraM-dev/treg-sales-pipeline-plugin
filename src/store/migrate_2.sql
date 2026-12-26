@@ -11,6 +11,7 @@ CREATE TABLE plan_log(id INTEGER PRIMARY KEY, plan_id INTEGER NOT NULL REFERENCE
   campaign_id INTEGER REFERENCES campaigns(id), text TEXT NOT NULL, at TEXT NOT NULL) STRICT;
 ALTER TABLE campaign_companies ADD COLUMN fit TEXT CHECK(fit IN ('yes','no'));
 ALTER TABLE campaign_companies ADD COLUMN fit_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE messages ADD COLUMN subject TEXT NOT NULL DEFAULT '';
 -- The history shows these lines, which the program wrote with its old word for a campaign.
 UPDATE events SET text = CASE text
     WHEN 'Added to a bet.' THEN 'Added to a campaign.'

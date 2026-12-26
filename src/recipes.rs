@@ -407,12 +407,12 @@ fn targets_for_step(
 ) -> Result<Vec<Target>> {
     let blocked = Blocked::load(conn)?;
     let fits = contacts::company_fits(conn, campaign.id)?;
+    // A plan pays only for companies and people that were checked and fit.
+    let checked_only = plans::open_plan_of(conn, campaign.id)?
+        .is_some_and(|plan| plan.state == PlanState::Approved);
     match step.for_each.as_str() {
         "bet" => Ok(vec![Target::Bet]),
         "company" => {
-            // A plan pays only for companies that were checked and fit.
-            let checked_only = plans::open_plan_of(conn, campaign.id)?
-                .is_some_and(|plan| plan.state == PlanState::Approved);
             let mut targets = Vec::new();
             for company in contacts::campaign_companies(conn, campaign.id)? {
                 let fits = fits.get(&company.id).copied().unwrap_or(!checked_only);
@@ -428,6 +428,10 @@ fn targets_for_step(
             let mut targets = Vec::new();
             for lead in lead_store::leads_in_campaign(conn, campaign.id)? {
                 if lead.fit == Fit::No {
+                    continue;
+                }
+                if checked_only && lead.fit_reason.trim().is_empty() {
+                    report.skipped = report.skipped.saturating_add(1);
                     continue;
                 }
                 let Some(person) = contacts::person(conn, lead.person_id)? else {

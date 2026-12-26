@@ -275,7 +275,10 @@ pub fn approve_plan(s: &mut Store, plan_id: i64, micro: i64, via: &str) -> Resul
         let mut shares = plans::shares(tx, plan.id)?;
         match plan.state {
             PlanState::Draft => {
-                let each = micro / 2 / shares.len().max(1) as i64;
+                let mut each = micro / 2 / shares.len().max(1) as i64;
+                if each > 10_000 {
+                    each -= each % 10_000; // whole cents are easier to read
+                }
                 for share in &mut shares {
                     share.spent_before_micro = total_spent(tx, share.campaign_id)?;
                     share.allocated_micro = each;
@@ -464,6 +467,44 @@ pub fn campaign_companies(s: &mut Store, campaign_id: i64) -> Result<Vec<Campaig
     let conn = s.read();
     campaign_or_err(conn, campaign_id)?;
     contact_store::checked_companies(conn, campaign_id)
+}
+
+/// Saves a dated fact about a company in this campaign. The same fact with the same link is saved once.
+pub fn add_company_fact(
+    s: &mut Store,
+    campaign_id: i64,
+    company_id: i64,
+    new: NewSignal,
+) -> Result<()> {
+    let (fact, url) = (new.fact.trim(), new.url.trim());
+    if fact.is_empty() || !url.starts_with("https://") || url.len() <= "https://".len() {
+        return Err(usage(
+            "A fact needs its text and a link that starts with https://.",
+        ));
+    }
+    s.write(|tx| {
+        campaign_or_err(tx, campaign_id)?;
+        contact_store::checked_company(tx, campaign_id, company_id)?
+            .ok_or_else(|| not_found("company"))?;
+        let known = contact_store::signals(tx, company_id)?
+            .iter()
+            .any(|signal| signal.url == url && signal.fact == fact);
+        if !known {
+            contact_store::insert_signal(
+                tx,
+                &Signal {
+                    id: 0,
+                    company_id,
+                    fact: fact.to_string(),
+                    label: new.label.trim().to_string(),
+                    url: url.to_string(),
+                    dated_on: new.dated_on,
+                    checked_on: crate::today(),
+                },
+            )?;
+        }
+        Ok(())
+    })
 }
 
 pub fn set_company_fit(

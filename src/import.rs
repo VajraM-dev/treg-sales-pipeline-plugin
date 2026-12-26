@@ -1246,6 +1246,7 @@ fn insert_message_if_new(
             created_at: spec.created_at,
             sent_at: spec.sent_at,
             sent_body: spec.sent_body.clone(),
+            subject: String::new(),
         },
     )?;
     counts.messages += 1;

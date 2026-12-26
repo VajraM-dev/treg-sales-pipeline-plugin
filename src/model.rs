@@ -273,6 +273,9 @@ pub struct Message {
     pub created_at: Timestamp,
     pub sent_at: Option<Timestamp>,
     pub sent_body: Option<String>,
+    /// Only a first message needs one. Undo data from before it existed has none.
+    #[serde(default)]
+    pub subject: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -396,6 +399,7 @@ pub struct NewPlan {
 
 /// Adding someone already known fills in or updates their details, including consent.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NewContact {
     pub name: String,
     #[serde(default)]
@@ -421,6 +425,7 @@ pub struct NewContact {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NewRoute {
     pub kind: RouteKind,
     pub value: String,
@@ -432,6 +437,7 @@ pub struct NewRoute {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NewSignal {
     pub fact: String,
     pub label: String,
@@ -564,6 +570,7 @@ pub struct ReplyView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MessageView {
     pub kind: MessageKind,
+    pub subject: String,
     pub body: String,
     pub fact_text: String,
     pub footer: Vec<String>,

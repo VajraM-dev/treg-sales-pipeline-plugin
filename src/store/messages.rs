@@ -9,7 +9,8 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use crate::Result;
 use crate::model::Message;
 
-const MESSAGE_COLUMNS: &str = "id, lead_id, kind, body, fact_text, created_at, sent_at, sent_body";
+const MESSAGE_COLUMNS: &str = "id, lead_id, kind, body, fact_text, created_at, sent_at, sent_body, \
+    subject";
 
 fn read_message(row: &Row) -> rusqlite::Result<Message> {
     Ok(Message {
@@ -21,6 +22,7 @@ fn read_message(row: &Row) -> rusqlite::Result<Message> {
         created_at: row.get(5)?,
         sent_at: row.get(6)?,
         sent_body: row.get(7)?,
+        subject: row.get(8)?,
     })
 }
 
@@ -89,8 +91,8 @@ pub fn draft(conn: &Connection, lead_id: i64) -> Result<Option<Message>> {
 
 pub fn insert_message(tx: &Transaction, message: &Message) -> Result<i64> {
     tx.execute(
-        "INSERT INTO messages(lead_id, kind, body, fact_text, created_at, sent_at, sent_body)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO messages(lead_id, kind, body, fact_text, created_at, sent_at, sent_body,
+         subject) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             message.lead_id,
             message.kind,
@@ -99,6 +101,7 @@ pub fn insert_message(tx: &Transaction, message: &Message) -> Result<i64> {
             message.created_at,
             message.sent_at,
             message.sent_body,
+            message.subject,
         ],
     )?;
     Ok(tx.last_insert_rowid())
@@ -107,7 +110,7 @@ pub fn insert_message(tx: &Transaction, message: &Message) -> Result<i64> {
 pub fn update_message(tx: &Transaction, message: &Message) -> Result<()> {
     tx.execute(
         "UPDATE messages SET lead_id = ?1, kind = ?2, body = ?3, fact_text = ?4,
-         created_at = ?5, sent_at = ?6, sent_body = ?7 WHERE id = ?8",
+         created_at = ?5, sent_at = ?6, sent_body = ?7, subject = ?8 WHERE id = ?9",
         params![
             message.lead_id,
             message.kind,
@@ -116,6 +119,7 @@ pub fn update_message(tx: &Transaction, message: &Message) -> Result<()> {
             message.created_at,
             message.sent_at,
             message.sent_body,
+            message.subject,
             message.id,
         ],
     )?;
@@ -227,6 +231,7 @@ mod tests {
                         created_at: Timestamp::now(),
                         sent_at: None,
                         sent_body: None,
+                        subject: "Orders".into(),
                     },
                 )
             })

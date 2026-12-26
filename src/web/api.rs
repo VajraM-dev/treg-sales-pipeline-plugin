@@ -46,6 +46,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/bets/{id}/start", post(post_bet_start))
         .route("/api/bets/{id}/stop", post(post_bet_stop))
         .route("/api/plan", get(get_plan))
+        .route("/api/bets/{id}/companies", get(get_bet_companies))
         .route("/api/plan/{id}/approve", post(post_plan_approve))
         .route("/api/plan/{id}/stop", post(post_plan_stop))
         .route("/api/undo", post(post_undo))
@@ -132,6 +133,7 @@ struct StatusBody {
 #[derive(Deserialize)]
 struct MessageBody {
     body: String,
+    subject: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -320,7 +322,21 @@ async fn post_lead_message(
     };
     respond((|| {
         let mut store = lock_store(&state)?;
-        service::save_message(&mut store, id, &body.body, "")
+        service::save_message_with(&mut store, id, body.subject.as_deref(), &body.body, "")
+    })())
+}
+
+async fn get_bet_companies(
+    State(state): State<AppState>,
+    id: std::result::Result<Path<i64>, PathRejection>,
+) -> Response {
+    let id = match parse_id(id) {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    respond((|| {
+        let mut store = lock_store(&state)?;
+        service::campaign_companies(&mut store, id)
     })())
 }
 

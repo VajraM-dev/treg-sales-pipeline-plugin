@@ -1028,3 +1028,88 @@ fn one_page_can_be_exported_without_formulas_or_blocked_addresses() {
     }
     assert!(!text.contains("lena@gone.example"));
 }
+
+#[test]
+fn a_plan_does_not_buy_an_email_for_someone_nobody_judged() {
+    let (Db { mut s, dir: _dir }, a, bets) = two(1);
+    let ids = lead(
+        &mut s,
+        a,
+        bets[0],
+        person("Ines Fabre", Some("alder.example"), vec![]),
+    );
+    s.write(|tx| {
+        let mut row = sales_pipeline::store::leads::lead(tx, ids.lead)?.unwrap();
+        row.fit = Fit::Maybe;
+        row.fit_reason = String::new();
+        sales_pipeline::store::leads::update_lead(tx, &row)
+    })
+    .unwrap();
+    let plan = draft(&mut s, a, &bets).plan_id;
+    service::approve_plan(&mut s, plan, 10_000_000, "dashboard").unwrap();
+    let fake = Fake::charging(1);
+    let report = run(&mut s, &fake, "emails", bets[0], 5).unwrap();
+    // The other person in this campaign was judged.
+    assert_eq!((fake.calls(), report.skipped), (1, 1));
+    service::set_fit(&mut s, ids.lead, Fit::Maybe, "Runs the order desk", "", "").unwrap();
+    run(&mut s, &fake, "emails", bets[0], 5).unwrap();
+    assert_eq!(fake.calls(), 2);
+}
+
+#[test]
+fn a_subject_stays_when_only_the_text_changes() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let bet = running_bet(&mut s, a, "Orders", 1_000_000);
+    let ids = lead(
+        &mut s,
+        a,
+        bet,
+        verified("Ines Fabre", "alder.example", "ines@alder.example"),
+    );
+    let subject = |view: LeadView| view.message.unwrap().subject;
+    let view = service::save_message_with(&mut s, ids.lead, Some(" Order\nentry "), "Hi Ines", "")
+        .unwrap();
+    assert_eq!(subject(view), "Order entry");
+    let view = service::save_message(&mut s, ids.lead, "Hello Ines", "").unwrap();
+    assert_eq!(subject(view), "Order entry");
+    service::mark_sent(&mut s, ids.lead, TODAY).unwrap();
+    service::undo(&mut s, a).unwrap();
+    let view = service::lead(&mut s, ids.lead, TODAY).unwrap();
+    assert_eq!(subject(view), "Order entry");
+}
+
+#[test]
+fn a_company_fact_is_saved_once_and_unknown_keys_are_refused() {
+    let (Db { mut s, dir }, a, bets) = two(1);
+    lead(
+        &mut s,
+        a,
+        bets[0],
+        person("Ines Fabre", Some("alder.example"), vec![]),
+    );
+    let company = service::campaign_companies(&mut s, bets[0]).unwrap()[0].company_id;
+    let path = dir.path().join("fact.json");
+    let save = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        let (bet, company) = (bets[0].to_string(), company.to_string());
+        let file = path.to_str().unwrap();
+        command(
+            dir.path(),
+            &["campaign", "fact", &bet, &company, "--file", file],
+        )
+        .output()
+        .unwrap()
+        .status
+        .success()
+    };
+    let good = r#"{"fact":"Opened a depot","label":"News","url":"https://alder.example/news","dated_on":"2027-01-04"}"#;
+    assert!(save(good) && save(good));
+    assert_eq!(
+        sales_pipeline::store::contacts::signals(s.read(), company)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(!save(&good.replace("\"fact\"", "\"facts\"")));
+}

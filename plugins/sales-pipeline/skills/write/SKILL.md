@@ -9,7 +9,8 @@ description: Draft messages and follow-ups, log replies, and handle requests fro
 
 Do all reading and changing through `pipeline`, with `--json`. The reply has `ok`, `data`, `error` and `next`.
 Exit codes: 0 done, 1 failed, 2 wrong command (read `--help`), 3 the user must decide. On 3, stop and ask.
-Run one `pipeline` command at a time. Long text goes in with `--file PATH` or `--file -`.
+Run one `pipeline` command at a time. Text goes in from a file: `--file`, `--reason-file` or `--note-file`. In a
+command line, a shell changes parts such as `$5`.
 If `pipeline` is not found, use the `setup` skill. Before a command you have not used, read its `--help`.
 
 ## First messages
@@ -42,14 +43,18 @@ flattery, "I hope this finds you well", buzzwords, and more than one question. I
 "working on" or "want to make". Never write as if it exists. No paragraph may be the same in every message: part 4
 must fit the company.
 
-1. `pipeline today --json` lists who to contact and why.
+The subject is two to six plain words about their work, not about us: "Order entry at Bluefen". No "quick question",
+no "partnership", no capitals or exclamation marks.
+
+1. `pipeline lead list --status not_ready --json` shows who still needs a message: "Missing: a message".
 2. Give each person to a `sales-pipeline:message-writer` subagent, several at the same time, with the profile, the
    campaign, the person, the reason they were chosen and the dated fact with its link. The writers do not see each
    other, so give each one a different angle for part 4, taken from that company's fact: an inspection, a second
    site, a new client. Without subagents, write them yourself.
 3. Give all drafts together to one `sales-pipeline:message-reviewer`. Send back what it rejects, with its reason.
    After two rounds, fix the rest yourself.
-4. Save each with `pipeline message save`, and the dated fact as `--fact-file`. The program adds the lines the
+4. Save each with `pipeline message save <lead> --file`, with `--subject-file`, and the words in the email that state the
+   dated fact as `--fact-file`. The program adds the lines the
    country requires, so do not write the postal address or an opt-out line.
 5. Tell the user every item in the lead's `checks` before they send. These are the country's conditions
    for cold email. They are guidance, not legal advice.
