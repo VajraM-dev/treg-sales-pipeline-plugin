@@ -436,9 +436,15 @@ pub enum ContactCommand {
     Bounce { person: i64, email: String },
     #[command(
         about = "Correct an opt-out with a reason",
-        after_help = "Example:\n  pipeline contact correct-optout 1 \"They asked us to write again.\""
+        after_help = "Example:\n  pipeline contact correct-optout 1 \"Logged for the wrong person\" --user-said \"They asked us to write again.\""
     )]
-    CorrectOptout { person: i64, reason: String },
+    CorrectOptout {
+        person: i64,
+        reason: String,
+        /// The person's exact words, needed when there is no terminal.
+        #[arg(long = "user-said")]
+        user_said: Option<String>,
+    },
     #[command(
         about = "Use a contact in a bet",
         after_help = "Example:\n  pipeline contact use 1 1"
@@ -525,6 +531,21 @@ impl ContactArgs {
 
 #[derive(Subcommand)]
 pub enum LeadCommand {
+    #[command(
+        about = "List leads, with what is missing",
+        after_help = "Example:\n  pipeline lead list --status not_ready"
+    )]
+    List {
+        #[arg(long)]
+        status: Option<Status>,
+        #[arg(long)]
+        bet: Option<String>,
+    },
+    #[command(
+        about = "Show one lead, with what is missing",
+        after_help = "Example:\n  pipeline lead show 1"
+    )]
+    Show { lead: i64 },
     #[command(
         about = "Move a lead to a status",
         after_help = "Example:\n  pipeline lead status 1 ready"
@@ -1041,7 +1062,9 @@ fn cmd_open(demo_mode: bool) -> Result<Answer> {
 fn cmd_today() -> Result<Answer> {
     let mut s = open_store()?;
     let profile = current_profile_id(&s)?;
-    let view = service::today(&mut s, profile, crate::today())?;
+    let today = crate::today();
+    let view = service::today(&mut s, profile, today)?;
+    let not_ready = service::lead_list(&mut s, profile, Some(Status::NotReady), None, today)?.len();
     let mut lines = Vec::new();
     for (title, leads) in [
         ("Replies", &view.replies),
@@ -1069,9 +1092,16 @@ fn cmd_today() -> Result<Answer> {
             ));
         }
     }
+    lines.push(format!(
+        "Not ready: {not_ready} {}. See: pipeline lead list --status not_ready",
+        plural(not_ready, "lead", "leads")
+    ));
     Answer::new(
         view,
-        &["pipeline message save ID --file PATH"],
+        &[
+            "pipeline lead list --status not_ready",
+            "pipeline message save ID --file PATH",
+        ],
         lines.join("\n"),
     )
 }
@@ -1081,7 +1111,7 @@ fn cmd_status() -> Result<Answer> {
     let profile = current_profile_id(&s)?;
     let view = service::state(&mut s, profile, crate::today())?;
     let text = format!(
-        "Profile: {} ({})\nToday: {}\nSent this week: {} of {}\nReplies this week: {}\nMeetings this week: {}\nAgent: {:?}",
+        "Profile: {} ({})\nToday: {}\nSent this week: {} of {}\nReplies this week: {}\nMeetings this week: {}\nAgent: {}",
         view.profile.name,
         view.profile.id,
         view.today,
@@ -1089,7 +1119,7 @@ fn cmd_status() -> Result<Answer> {
         view.week.target,
         view.week.replies,
         view.week.meetings,
-        view.agent
+        view.agent.as_str()
     );
     Answer::new(view, &["pipeline today"], text)
 }
@@ -1284,11 +1314,11 @@ fn cmd_contact(command: ContactCommand) -> Result<Answer> {
             let mut s = open_store()?;
             let view = service::contact(&mut s, person)?;
             let text = format!(
-                "{} - {} at {}\nState: {:?}\nRoutes: {}",
+                "{} - {} at {}\nState: {}\nRoutes: {}",
                 view.row.name,
                 view.row.role,
                 view.row.company,
-                view.row.state,
+                view.row.state.as_str(),
                 view.routes.len()
             );
             Answer::new(view, &["pipeline contact list"], text)
@@ -1340,12 +1370,42 @@ fn cmd_contact(command: ContactCommand) -> Result<Answer> {
                 "Recorded the bounced address.",
             )
         }
-        ContactCommand::CorrectOptout { person, reason } => {
+        ContactCommand::CorrectOptout {
+            person,
+            reason,
+            user_said,
+        } => {
             if reason.trim().is_empty() {
                 return Err(usage("Give the reason with the command."));
             }
+            let via = match user_said {
+                Some(words) => {
+                    if words.trim().is_empty() {
+                        return Err(usage("Pass the person's exact words with --user-said."));
+                    }
+                    words
+                }
+                None if io::stdin().is_terminal() => {
+                    let ok = confirm(&format!("Correct the opt-out for contact {person}?"))?;
+                    if !ok {
+                        return Err(Error::new(
+                            Kind::NeedsPerson,
+                            "needs_person",
+                            "No correction was recorded.",
+                        ));
+                    }
+                    "terminal".to_string()
+                }
+                None => {
+                    return Err(Error::new(
+                        Kind::NeedsPerson,
+                        "needs_person",
+                        "A person must correct an opt-out. Run in a terminal or pass --user-said with their exact words.",
+                    ));
+                }
+            };
             let mut s = open_store()?;
-            service::correct_opt_out(&mut s, person, &reason)?;
+            service::correct_opt_out(&mut s, person, &reason, &via)?;
             Answer::new(
                 json!({}),
                 &["pipeline contact show ID"],
@@ -1398,6 +1458,44 @@ fn cmd_lead(command: LeadCommand) -> Result<Answer> {
     let mut s = open_store()?;
     let today = crate::today();
     match command {
+        LeadCommand::List { status, bet } => {
+            let profile = current_profile_id(&s)?;
+            let campaign = match bet {
+                Some(bet) => Some(resolve_campaign(&mut s, &bet)?),
+                None => None,
+            };
+            let views = service::lead_list(&mut s, profile, status, campaign, today)?;
+            let rows: Vec<Vec<String>> = views
+                .iter()
+                .map(|view| {
+                    vec![
+                        view.lead_id.to_string(),
+                        view.name.clone(),
+                        view.company.clone(),
+                        view.status.as_str().to_string(),
+                        view.missing.clone().unwrap_or_default(),
+                    ]
+                })
+                .collect();
+            let text = table(
+                &["ID", "Name", "Company", "Status", "Missing"],
+                &rows,
+                table_width(),
+            );
+            Answer::new(views, &["pipeline lead show ID"], text)
+        }
+        LeadCommand::Show { lead } => {
+            let view = service::lead(&mut s, lead, today)?;
+            let text = format!(
+                "ID: {}\nName: {}\nCompany: {}\nStatus: {}\nMissing: {}",
+                view.lead_id,
+                view.name,
+                view.company,
+                view.status.as_str(),
+                view.missing.clone().unwrap_or_else(|| "Nothing".into())
+            );
+            Answer::new(view, &["pipeline lead list"], text)
+        }
         LeadCommand::Status { lead, to, detail } => {
             let detail = match detail {
                 Some(text) => serde_json::from_str::<Detail>(&text)
@@ -1525,26 +1623,19 @@ fn cmd_message(command: MessageCommand) -> Result<Answer> {
         }
         MessageCommand::Show { lead } => {
             let mut s = open_store()?;
-            let profile = current_profile_id(&s)?;
-            let view = service::today(&mut s, profile, crate::today())?;
-            let found = view
-                .replies
-                .into_iter()
-                .chain(view.followups)
-                .chain(view.first_messages)
-                .find(|item| item.lead_id == lead)
-                .ok_or_else(|| {
-                    Error::new(
-                        Kind::Failure,
-                        "not_found",
-                        "That lead is not in today's list, so its draft cannot be shown here.",
-                    )
-                })?;
-            let message: MessageView = found.message.ok_or_else(|| {
+            let view = service::lead(&mut s, lead, crate::today())?;
+            let message: MessageView = view.message.clone().ok_or_else(|| {
                 Error::new(Kind::Failure, "not_found", "This lead has no saved draft.")
             })?;
-            let text = message.body.clone();
-            Answer::new(message, &["pipeline message sent ID"], text)
+            let mut lines = vec![
+                message.body.clone(),
+                format!("Address: {}", view.email.clone().unwrap_or_default()),
+                "Footer:".to_string(),
+            ];
+            lines.extend(message.footer.clone());
+            lines.push("Checks:".to_string());
+            lines.extend(view.checks.clone());
+            Answer::new(message, &["pipeline message sent ID"], lines.join("\n"))
         }
         MessageCommand::Sent { lead } => {
             let mut s = open_store()?;
@@ -1687,12 +1778,22 @@ fn cmd_listen(wait: u64) -> Result<Answer> {
     loop {
         let now = jiff::Timestamp::now();
         if let Some(view) = service::request_claim(&mut s, now)? {
+            let person = view
+                .person
+                .clone()
+                .or_else(|| view.person_id.map(|id| id.to_string()))
+                .unwrap_or_else(|| "none".into());
+            let bet = view
+                .bet
+                .clone()
+                .or_else(|| view.campaign_id.map(|id| id.to_string()))
+                .unwrap_or_else(|| "none".into());
             let text = format!(
-                "Request {}: {} (person {:?}, bet {:?}): {}",
+                "Request {}: {} (person {}, bet {}): {}",
                 view.id,
                 view.action.as_str(),
-                view.person_id,
-                view.campaign_id,
+                person,
+                bet,
                 view.text
             );
             return Answer::new(view, &["pipeline request finish ID --result TEXT"], text);
@@ -1761,7 +1862,7 @@ fn cmd_request(command: RequestCommand) -> Result<Answer> {
                         request.id.to_string(),
                         request.action.as_str().to_string(),
                         request.state.as_str().to_string(),
-                        format!("{:?}", request.person),
+                        request.person.clone().unwrap_or_default(),
                         request.text.clone(),
                     ]
                 })
@@ -1815,11 +1916,28 @@ fn cmd_import(from: &Path, yes: bool) -> Result<Answer> {
     }
     let mut s = open_store()?;
     let report = import::apply(&mut s, &plan)?;
-    Answer::new(
-        report,
-        &["pipeline contact list"],
-        format!("Imported {summary}"),
-    )
+    let mut text = format!("Imported {summary}");
+    let mut unresolved = plan.unresolved.clone();
+    for line in &report.unresolved {
+        if !unresolved.contains(line) {
+            unresolved.push(line.clone());
+        }
+    }
+    if !unresolved.is_empty() {
+        text.push_str("\nUnresolved matches:");
+        for line in &unresolved {
+            text.push_str("\n  ");
+            text.push_str(line);
+        }
+    }
+    if !plan.notes.is_empty() {
+        text.push_str("\nNotes:");
+        for line in &plan.notes {
+            text.push_str("\n  ");
+            text.push_str(line);
+        }
+    }
+    Answer::new(report, &["pipeline contact list"], text)
 }
 
 fn cmd_export(target: Option<PathBuf>) -> Result<Answer> {

@@ -1,125 +1,105 @@
-use std::collections::BTreeSet;
-
 use rusqlite::{Connection, params};
 use serde_json::Value;
 
 use crate::Result;
 use crate::error::{Error, Kind};
-use crate::model::{Event, EventKind, RouteKind};
-use crate::store::{
-    Store, contacts as contact_store, leads as lead_store, messages, profiles as profile_store,
-};
+use crate::model::{Event, EventKind};
+use crate::store::{Store, contacts as contact_store, leads as lead_store, messages};
 
-use super::{Before, history_item};
+use super::{Before, ready_suppressed};
 
-fn is_block_event(event: &Event) -> bool {
-    event.kind == EventKind::OptOut
-        || (event.kind == EventKind::Status && event.text == "Opted out")
-        || (event.kind == EventKind::Note && event.text.starts_with("Email bounced:"))
+/// What a person did that cannot be reversed. `None` for changes the program made by itself.
+fn locked_what(event: &Event) -> Option<&'static str> {
+    match event.kind {
+        EventKind::OptOut => Some("an opt-out"),
+        EventKind::OptOutCorrected => Some("a corrected opt-out"),
+        EventKind::Budget => Some("a budget approval"),
+        EventKind::Note if event.text.starts_with("Email bounced:") => Some("a bounced address"),
+        EventKind::Note if event.text == "Deleted a contact." => Some("a deletion"),
+        _ => None,
+    }
 }
 
-fn person_block_values(conn: &Connection, person_id: i64) -> Result<BTreeSet<String>> {
-    let mut values = BTreeSet::new();
-    let Some(person) = contact_store::person(conn, person_id)? else {
-        return Ok(values);
+fn refuse(what: &str) -> Error {
+    Error::new(
+        Kind::Usage,
+        "usage",
+        format!("The last change was {what}, and it cannot be undone."),
+    )
+}
+
+fn person_name(conn: &Connection, event: &Event, before: Option<&Before>) -> Result<String> {
+    let person_id = event
+        .person_id
+        .or_else(|| {
+            event
+                .lead_id
+                .and_then(|id| lead_store::lead(conn, id).ok().flatten())
+                .map(|lead| lead.person_id)
+        })
+        .or_else(|| before.and_then(|before| before.lead.as_ref().map(|lead| lead.person_id)));
+    let Some(person_id) = person_id else {
+        return Ok(String::new());
     };
-    for route in contact_store::routes(conn, person_id)? {
-        if route.kind == RouteKind::Email {
-            let value = route.value.trim().to_lowercase();
-            if !value.is_empty() {
-                values.insert(value);
-            }
-        }
-    }
-    if let Some(company_id) = person.company_id
-        && let Some(company) = contact_store::company(conn, company_id)?
-        && let Some(domain) = company.domain
-    {
-        let domain = domain.trim().to_lowercase();
-        if !domain.is_empty() && !crate::rules::is_shared_domain(&domain) {
-            values.insert(domain);
-        }
-    }
-    Ok(values)
+    Ok(contact_store::person(conn, person_id)?
+        .map(|person| person.name)
+        .unwrap_or_default())
 }
 
-fn block_blocks(
-    conn: &Connection,
-    block: &Event,
-    person_id: i64,
-    values: &BTreeSet<String>,
-) -> Result<bool> {
-    match block.kind {
-        EventKind::OptOut => {
-            if block.person_id == Some(person_id) {
-                return Ok(true);
-            }
-            if let Some(blocker) = block.person_id {
-                let blocker_values = person_block_values(conn, blocker)?;
-                if !blocker_values.is_disjoint(values) {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }
-        EventKind::Status if block.text == "Opted out" => Ok(block.person_id == Some(person_id)),
-        EventKind::Note if block.text.starts_with("Email bounced:") => {
-            if block.person_id == Some(person_id) {
-                return Ok(true);
-            }
-            let address = block
-                .text
-                .trim_start_matches("Email bounced:")
-                .trim()
-                .to_lowercase();
-            Ok(!address.is_empty() && values.contains(&address))
-        }
-        _ => Ok(false),
+fn with_who(what: &str, who: &str) -> String {
+    if who.trim().is_empty() {
+        what.to_string()
+    } else {
+        format!("{what}: {}", who.trim())
     }
 }
 
-/// Reverses the newest change that can be undone and says what it was.
+fn sent_what(conn: &Connection, event: &Event) -> String {
+    let title = super::sent_title(conn, event);
+    let rest = title.strip_prefix("You ").unwrap_or(&title);
+    let mut chars = rest.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+        None => "Sent a message".into(),
+    }
+}
+
+fn undo_what(conn: &Connection, event: &Event, before: Option<&Before>) -> Result<String> {
+    let what = match event.kind {
+        EventKind::Drafted => "Saved a draft".to_string(),
+        EventKind::Sent => sent_what(conn, event),
+        EventKind::Reply => "Logged a reply".to_string(),
+        EventKind::Meeting => "Set a meeting".to_string(),
+        EventKind::Skipped => "Skipped for today".to_string(),
+        EventKind::Fit => "Updated the fit".to_string(),
+        EventKind::Status => match event.text.as_str() {
+            "Won" => "Closed as won".to_string(),
+            "No response" => "Closed as no response".to_string(),
+            "Opted out" => "Opted out".to_string(),
+            text if text.starts_with("Until ") => "Snoozed".to_string(),
+            "" => "Changed status".to_string(),
+            _ => "Closed as lost".to_string(),
+        },
+        _ => "Changed".to_string(),
+    };
+    let who = person_name(conn, event, before)?;
+    Ok(with_who(&what, &who))
+}
+
+/// Reverses the newest thing a person did in this profile and says what it was.
 pub fn undo(s: &mut Store, profile: i64) -> Result<String> {
     s.write(|tx| {
-        let mut candidates: Vec<Event> = lead_store::events(tx, profile)?
+        let mut events = lead_store::events(tx, profile)?;
+        events.retain(|event| !event.undone);
+        events.sort_by_key(|event| std::cmp::Reverse(event.id));
+        let event = events
             .into_iter()
-            .filter(|event| !event.undone && event.before_json.is_some())
-            .collect();
-        candidates.sort_by_key(|event| std::cmp::Reverse(event.id));
-        let mut all_events = Vec::new();
-        for profile_row in profile_store::profiles(tx)? {
-            all_events.extend(lead_store::events(tx, profile_row.id)?);
-        }
-        let block_events: Vec<&Event> = all_events
-            .iter()
-            .filter(|event| !event.undone && is_block_event(event))
-            .collect();
-        let mut chosen = None;
-        for event in candidates {
-            let person_id = match event.person_id {
-                Some(id) => Some(id),
-                None => match event.lead_id {
-                    Some(lead_id) => lead_store::lead(tx, lead_id)?.map(|lead| lead.person_id),
-                    None => None,
-                },
-            };
-            let mut blocked = false;
-            if let Some(person_id) = person_id {
-                let values = person_block_values(tx, person_id)?;
-                for block in &block_events {
-                    if block.id > event.id && block_blocks(tx, block, person_id, &values)? {
-                        blocked = true;
-                        break;
-                    }
-                }
-            }
-            if !blocked {
-                chosen = Some(event);
-                break;
-            }
-        }
-        let event = chosen
+            .find(|event| event.before_json.is_some() || locked_what(event).is_some())
             .ok_or_else(|| Error::new(Kind::Failure, "not_found", "There is nothing to undo."))?;
+        if let Some(what) = locked_what(&event) {
+            let who = person_name(tx, &event, None)?;
+            return Err(refuse(&with_who(what, &who)));
+        }
         let value: Value = event.before_json.clone().ok_or_else(|| {
             Error::new(
                 Kind::Failure,
@@ -128,6 +108,7 @@ pub fn undo(s: &mut Store, profile: i64) -> Result<String> {
             )
         })?;
         let before: Before = serde_json::from_value(value)?;
+        let answer = undo_what(tx, &event, Some(&before))?;
         let lead_id = before
             .lead
             .as_ref()
@@ -135,6 +116,16 @@ pub fn undo(s: &mut Store, profile: i64) -> Result<String> {
             .or(event.lead_id)
             .or_else(|| before.message.as_ref().map(|message| message.lead_id));
         if let Some(lead) = &before.lead {
+            // An opt-out in another profile also closes this lead, so it must not come back.
+            if let Some(person) = contact_store::person(tx, lead.person_id)? {
+                let routes = contact_store::routes(tx, person.id)?;
+                if ready_suppressed(tx, &person, &routes)? {
+                    return Err(refuse(&with_who(
+                        "for someone on the do-not-contact list",
+                        &person.name,
+                    )));
+                }
+            }
             lead_store::update_lead(tx, lead)?;
         }
         match &before.message {
@@ -167,7 +158,7 @@ pub fn undo(s: &mut Store, profile: i64) -> Result<String> {
             }
         }
         lead_store::mark_undone(tx, event.id)?;
-        Ok(history_item(tx, &event, None)?.title)
+        Ok(answer)
     })
 }
 
@@ -247,31 +238,38 @@ mod tests {
     }
 
     #[test]
-    fn undo_skips_events_before_a_later_opt_out_or_bounce() {
-        let (_dir, mut s, profile, person, lead, _bet) = setup();
-        let view = service::save_message(&mut s, lead, "Hi, a question.", "").unwrap();
-        assert_eq!(view.status, Status::Ready);
-        service::opt_out(&mut s, person, TODAY).unwrap();
+    fn undo_restores_the_newest_person_action_and_names_it() {
+        let (_dir, mut s, profile, _person, lead, _bet) = setup();
+        service::change_status(
+            &mut s,
+            lead,
+            Status::Closed,
+            Detail::Won {
+                minor: 1_000_000,
+                currency: "USD".into(),
+            },
+            TODAY,
+        )
+        .unwrap();
+        let answer = service::undo(&mut s, profile).unwrap();
+        assert_eq!(answer, "Closed as won: Ines Fabre");
+    }
+
+    #[test]
+    fn an_opt_out_in_another_profile_keeps_the_lead_closed() {
+        let (_dir, mut s, profile, _person, lead, _bet) = setup();
+        service::save_message(&mut s, lead, "Hi, a question.", "").unwrap();
+        s.write(|tx| {
+            crate::store::suppression::add(tx, "kestrelfoods.example", "optout")?;
+            tx.execute("UPDATE leads SET status='closed'", [])?;
+            Ok(())
+        })
+        .unwrap();
         let error = service::undo(&mut s, profile).unwrap_err();
-        assert_eq!(error.message, "There is nothing to undo.");
+        assert_eq!(error.code, "usage");
         assert_eq!(
             lead_store::lead(s.read(), lead).unwrap().unwrap().status,
             Status::Closed
-        );
-
-        let (_dir, mut s, profile, person, lead, _bet) = setup();
-        let view = service::save_message(&mut s, lead, "Hi, a question.", "").unwrap();
-        assert_eq!(view.status, Status::Ready);
-        service::mark_bounced(&mut s, person, "ines@kestrelfoods.example", TODAY).unwrap();
-        assert_eq!(
-            lead_store::lead(s.read(), lead).unwrap().unwrap().status,
-            Status::NotReady
-        );
-        let error = service::undo(&mut s, profile).unwrap_err();
-        assert_eq!(error.message, "There is nothing to undo.");
-        assert_eq!(
-            lead_store::lead(s.read(), lead).unwrap().unwrap().status,
-            Status::NotReady
         );
     }
 }

@@ -101,6 +101,24 @@ fn budget_exceeded() -> Error {
     )
 }
 
+/// Everything saved before this stays saved.
+fn budget_used_up(report: &RunReport) -> Error {
+    let micro = report.charged_micro.max(0).unsigned_abs();
+    let mut charged = format!("{}.{:06}", micro / 1_000_000, micro % 1_000_000);
+    // Keep at least two decimals.
+    while charged.ends_with('0') && charged.len() > charged.find('.').unwrap_or(0) + 3 {
+        charged.pop();
+    }
+    Error::new(
+        Kind::NeedsPerson,
+        "budget_exceeded",
+        format!(
+            "The approved budget is used up. This run was charged ${charged} and saved {} results, which are kept.",
+            report.saved
+        ),
+    )
+}
+
 fn parse_recipes(text: &str) -> Result<RecipeFile> {
     serde_json::from_str(text).map_err(|_| usage("The recipe file could not be read."))
 }
@@ -274,8 +292,8 @@ pub fn run_from(
     }
     let campaign = crate::store::profiles::campaign(s.read(), campaign_id)?
         .ok_or_else(|| Error::new(Kind::Failure, "not_found", "That bet could not be found."))?;
-    if campaign.state == CampaignState::Stopped {
-        return Err(usage("A stopped bet cannot run a lookup."));
+    if campaign.state != CampaignState::Running {
+        return Err(usage("Start the bet first."));
     }
     if lookups::latest_budget(s.read(), campaign_id)?.is_none() {
         return Err(budget_missing());
@@ -288,8 +306,9 @@ pub fn run_from(
         rows,
     };
     let mut report = RunReport::default();
+    let mut made_any = false;
     for (step, price) in recipe.steps.iter().zip(prices) {
-        run_step(s, t, &info, step, price, &mut report)?;
+        run_step(s, t, &info, step, price, &mut report, &mut made_any)?;
     }
     Ok(report)
 }
@@ -613,6 +632,7 @@ enum Prepared {
     Skip,
     ExpiredHeld,
     Call(Box<Lookup>),
+    BudgetExceeded,
 }
 
 fn run_step(
@@ -622,6 +642,7 @@ fn run_step(
     step: &StepDef,
     price: Price,
     report: &mut RunReport,
+    made_any: &mut bool,
 ) -> Result<()> {
     let method = step_method(step)?;
     let save = save_kind(step)?;
@@ -711,7 +732,7 @@ fn run_step(
                 .checked_add(other_reserved)
                 .and_then(|value| value.checked_add(price.max_micro));
             if total.is_none_or(|value| value > budget.limit_micro) {
-                return Err(budget_exceeded());
+                return Ok(Prepared::BudgetExceeded);
             }
             if record.id == 0 {
                 record.id = lookups::insert_lookup(tx, &record)?;
@@ -727,8 +748,16 @@ fn run_step(
                 continue;
             }
             Prepared::Call(record) => *record,
+            Prepared::BudgetExceeded => {
+                return Err(if *made_any {
+                    budget_used_up(report)
+                } else {
+                    budget_exceeded()
+                });
+            }
         };
         calls_made = calls_made.saturating_add(1);
+        *made_any = true;
         let mut record = record;
 
         match t.call(method, &step.endpoint, &body, price.max_micro, &key) {
@@ -1954,5 +1983,43 @@ mod tests {
         assert_eq!(labels["Lena Moss"], "your LinkedIn profile");
         assert_eq!(labels["Tom Okafor"], "profiles.example");
         assert_eq!(labels["Ada Silva"], "a business contact directory");
+    }
+
+    #[test]
+    fn a_run_needs_a_started_bet_and_keeps_what_was_saved_when_the_budget_runs_out() {
+        let (_dir, mut s) = db();
+        let p = profile(&mut s, "A");
+        let bet = service::create_bet(
+            &mut s,
+            p,
+            NewBet {
+                title: "Orders".into(),
+                ..NewBet::default()
+            },
+        )
+        .unwrap()
+        .campaign_id;
+        service::approve_budget(&mut s, bet, 1_000_000, "dashboard").unwrap();
+        let fake = Fake::constant();
+        let error = run(&mut s, &fake, "emails", bet, 5).unwrap_err();
+        assert_eq!(error.code, "usage");
+        assert_eq!(error.message, "Start the bet first.");
+        assert_eq!(fake.call_count(), 0);
+
+        let (_dir, mut s) = db();
+        let p = profile(&mut s, "A");
+        let bet = running_bet(&mut s, p, 103_000);
+        add_person(&mut s, p, bet, "Owen Achterberg", "company0.example", None);
+        add_person(&mut s, p, bet, "Ines Fabre", "company1.example", None);
+        let fake = Fake::constant();
+        let error = run(&mut s, &fake, "emails", bet, 5).unwrap_err();
+        assert_eq!(fake.call_count(), 1);
+        assert_eq!(error.code, "budget_exceeded");
+        assert!(
+            error.message.contains("charged $0.004 and saved 1"),
+            "{}",
+            error.message
+        );
+        assert_eq!(lookups::lookups(s.read(), bet).unwrap().len(), 1);
     }
 }

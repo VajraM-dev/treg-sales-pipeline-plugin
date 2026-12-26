@@ -88,6 +88,10 @@ pub fn needs_postal_address(rule: Option<&CountryRule>) -> bool {
         .any(|line| line.contains("{postal_address}"))
 }
 
+pub fn needs_source(rule: Option<&CountryRule>) -> bool {
+    lines(rule).iter().any(|line| line.contains("{source}"))
+}
+
 impl CountryRules {
     /// The rules built into the program.
     pub fn shipped() -> CountryRules {

@@ -33,6 +33,7 @@ pub fn routes() -> Router<AppState> {
             get(get_contact).delete(delete_contact),
         )
         .route("/api/profile", post(post_profile))
+        .route("/api/leads/{id}", get(get_lead))
         .route("/api/leads/{id}/status", post(post_lead_status))
         .route("/api/leads/{id}/message", post(post_lead_message))
         .route("/api/leads/{id}/sent", post(post_lead_sent))
@@ -235,6 +236,20 @@ async fn post_profile(
     respond((|| {
         let mut store = lock_store(&state)?;
         service::switch_profile(&mut store, body.id)
+    })())
+}
+
+async fn get_lead(
+    State(state): State<AppState>,
+    id: std::result::Result<Path<i64>, PathRejection>,
+) -> Response {
+    let id = match parse_id(id) {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    respond((|| {
+        let mut store = lock_store(&state)?;
+        service::lead(&mut store, id, crate::today())
     })())
 }
 

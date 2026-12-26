@@ -7,10 +7,10 @@ use crate::rules::{self, CountryRules};
 use crate::store::{Store, leads as lead_store, messages};
 
 use super::{
-    before_state, campaign_or_err, company_busy, explain_missing, failure, lead_or_err,
-    message_footer, message_kind, missing_text, opt_out_person_except, person_or_err,
-    profile_of_campaign, ready_suppressed, record_event_at, refresh_lead, timestamp_for_date,
-    usable_rule, usage, view_lead,
+    before_state, campaign_or_err, company_busy, failure, lead_or_err, message_footer,
+    message_kind, missing_text, opt_out_person_except, person_or_err, profile_of_campaign,
+    ready_suppressed, record_event_at, refresh_lead, timestamp_for_date, usable_rule, usage,
+    view_lead,
 };
 
 pub fn change_status(
@@ -116,6 +116,14 @@ pub fn save_message(s: &mut Store, lead_id: i64, body: &str, fact_text: &str) ->
         let person = person_or_err(tx, lead.person_id)?;
         let campaign = campaign_or_err(tx, lead.campaign_id)?;
         let profile = profile_of_campaign(tx, &campaign)?;
+        let routes = super::load_routes(tx, person.id)?;
+        if ready_suppressed(tx, &person, &routes)? {
+            return Err(Error::new(
+                Kind::Failure,
+                "do_not_contact",
+                "This contact is on the do-not-contact list.",
+            ));
+        }
         let draft = messages::draft(tx, lead.id)?;
         let old_draft = draft.clone();
         match draft {
@@ -172,18 +180,18 @@ pub fn mark_sent(s: &mut Store, lead_id: i64, today: Date) -> Result<LeadView> {
         let profile = profile_of_campaign(tx, &campaign)?;
         let routes = super::load_routes(tx, person.id)?;
         let rules = CountryRules::shipped();
-        if lead.status == Status::NotReady {
-            let draft = messages::draft(tx, lead.id)?;
-            let text = missing_text(&lead, &person, &routes, draft.is_some(), &rules, &profile)
-                .unwrap_or_else(|| "Finish the missing item first.".into());
-            return Err(Error::new(Kind::Failure, "not_ready", text));
-        }
         if ready_suppressed(tx, &person, &routes)? {
             return Err(Error::new(
                 Kind::Failure,
                 "do_not_contact",
                 "This contact is on the do-not-contact list.",
             ));
+        }
+        if lead.status == Status::NotReady {
+            let draft = messages::draft(tx, lead.id)?;
+            let text = missing_text(&lead, &person, &routes, draft.is_some(), &rules, &profile)
+                .unwrap_or_else(|| "Finish the missing item first.".into());
+            return Err(Error::new(Kind::Failure, "not_ready", text));
         }
         if company_busy(tx, profile.id, person.company_id, Some(lead.id))? {
             return Err(Error::new(
@@ -196,10 +204,9 @@ pub fn mark_sent(s: &mut Store, lead_id: i64, today: Date) -> Result<LeadView> {
             .ok_or_else(|| failure("not_ready", "Draft a message first."))?;
         let kind = message_kind(&lead);
         let usable = rules::usable_email(&person, &routes, &rules);
-        if kind != MessageKind::Answer && usable.is_none() {
-            let text = rules::missing(&lead, &person, &routes, true, &rules)
-                .map(|missing| explain_missing(&missing))
-                .unwrap_or_else(|| "Add a usable email address before sending.".into());
+        if kind != MessageKind::Answer
+            && let Some(text) = missing_text(&lead, &person, &routes, true, &rules, &profile)
+        {
             return Err(Error::new(Kind::Failure, "not_ready", text));
         }
         let next = rules::mark_sent(&lead, kind, today)?;
@@ -220,7 +227,7 @@ pub fn mark_sent(s: &mut Store, lead_id: i64, today: Date) -> Result<LeadView> {
         let mut sent = draft.clone();
         sent.kind = kind;
         sent.sent_at = Some(at);
-        sent.sent_body = Some(sent_body);
+        sent.sent_body = Some(sent_body.clone());
         messages::update_message(tx, &sent)?;
         record_event_at(
             tx,
@@ -229,7 +236,7 @@ pub fn mark_sent(s: &mut Store, lead_id: i64, today: Date) -> Result<LeadView> {
             Some(person.id),
             Some(lead.id),
             EventKind::Sent,
-            &draft.fact_text,
+            &sent_body,
             Some(before),
         )?;
         view_lead(tx, lead.id, today)
@@ -274,6 +281,9 @@ pub fn set_fit(
     guess: &str,
     why_person: &str,
 ) -> Result<LeadView> {
+    if reason.trim().is_empty() {
+        return Err(usage("Give a reason for the fit."));
+    }
     s.write(|tx| {
         let lead = lead_or_err(tx, lead_id)?;
         let person = person_or_err(tx, lead.person_id)?;
@@ -500,5 +510,159 @@ mod tests {
             );
         }
         let _ = profile;
+    }
+
+    #[test]
+    fn a_lead_without_a_usable_address_shows_why_outside_not_ready() {
+        let (_dir, mut s, profile, _lead) = setup();
+        let bet = s
+            .read()
+            .query_row("SELECT id FROM campaigns LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        let person = service::add_contact(
+            &mut s,
+            profile,
+            NewContact {
+                name: "Nora Vale".into(),
+                role: "Operations Director".into(),
+                city: "Cork".into(),
+                country: "Ireland".into(),
+                company: "Another Co".into(),
+                domain: None,
+                industry: String::new(),
+                size: String::new(),
+                routes: vec![],
+                signals: vec![],
+                source_label: "Directory".into(),
+                source_url: "https://directory.example/people".into(),
+                found_on: date(2027, 1, 8),
+            },
+        )
+        .unwrap()
+        .row
+        .person_id;
+        let lead = service::use_in_bet(&mut s, person, bet, TODAY)
+            .unwrap()
+            .lead_id;
+        service::set_fit(&mut s, lead, Fit::Yes, "Fit", "", "").unwrap();
+        service::save_message(&mut s, lead, "Hi Nora.", "").unwrap();
+        let view =
+            service::change_status(&mut s, lead, Status::Waiting, Detail::None, TODAY).unwrap();
+        assert_eq!(view.status, Status::Waiting);
+        assert_eq!(
+            view.missing.as_deref(),
+            Some("Missing: an email address"),
+            "{:?}",
+            view.missing
+        );
+        assert!(view.email.is_none());
+        assert!(view.message.as_ref().unwrap().footer.is_empty());
+        assert!(view.checks.is_empty());
+    }
+
+    #[test]
+    fn a_source_is_needed_before_ready_and_before_a_first_message() {
+        let (_dir, mut s, profile, _lead) = setup();
+        let bet = s
+            .read()
+            .query_row("SELECT id FROM campaigns LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        let person = service::add_contact(
+            &mut s,
+            profile,
+            NewContact {
+                name: "Ade Moss".into(),
+                role: "Operations Director".into(),
+                city: "Cork".into(),
+                country: "Ireland".into(),
+                company: "Source Co".into(),
+                domain: Some("sourceco.example".into()),
+                industry: String::new(),
+                size: String::new(),
+                routes: vec![NewRoute {
+                    kind: RouteKind::Email,
+                    value: "ade@sourceco.example".into(),
+                    checked: Some((CheckResult::Valid, date(2027, 1, 11))),
+                    consent_source: Some("Asked us to write".into()),
+                    consent_on: Some(date(2027, 1, 10)),
+                }],
+                signals: vec![],
+                source_label: String::new(),
+                source_url: String::new(),
+                found_on: date(2027, 1, 8),
+            },
+        )
+        .unwrap()
+        .row
+        .person_id;
+        let lead = service::use_in_bet(&mut s, person, bet, TODAY)
+            .unwrap()
+            .lead_id;
+        service::set_fit(&mut s, lead, Fit::Yes, "Fit", "", "").unwrap();
+        let view = service::save_message(&mut s, lead, "Hi Ade.", "").unwrap();
+        assert_eq!(view.status, Status::NotReady);
+        assert_eq!(
+            view.missing.as_deref(),
+            Some("Missing: where you found them")
+        );
+        let error =
+            service::change_status(&mut s, lead, Status::Ready, Detail::None, TODAY).unwrap_err();
+        assert_eq!(error.code, "not_ready");
+        let error = service::mark_sent(&mut s, lead, TODAY).unwrap_err();
+        assert_eq!(error.code, "not_ready");
+        assert_eq!(error.message, "Missing: where you found them");
+    }
+
+    #[test]
+    fn a_fit_needs_a_non_empty_reason() {
+        let (_dir, mut s, _profile, lead) = setup();
+        let error = service::set_fit(&mut s, lead, Fit::Yes, "   ", "", "").unwrap_err();
+        assert_eq!(error.code, "usage");
+    }
+
+    #[test]
+    fn a_sent_event_keeps_the_whole_body_and_the_lead_view_shortens_it() {
+        let (_dir, mut s, _profile, lead) = setup();
+        let body = format!("Hi Ines, {}?", "a".repeat(200));
+        service::save_message(&mut s, lead, &body, "").unwrap();
+        let view = service::mark_sent(&mut s, lead, TODAY).unwrap();
+        let sent_body: String = s
+            .read()
+            .query_row(
+                "SELECT sent_body FROM messages WHERE lead_id=?1 AND sent_at IS NOT NULL",
+                [lead],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(sent_body.chars().count() > 80);
+        let text: String = s
+            .read()
+            .query_row(
+                "SELECT text FROM events WHERE lead_id=?1 AND kind='sent' ORDER BY id DESC LIMIT 1",
+                [lead],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(text, sent_body);
+        let person_id: i64 = s
+            .read()
+            .query_row("SELECT person_id FROM leads WHERE id=?1", [lead], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let contact = service::contact(&mut s, person_id).unwrap();
+        let whole = contact
+            .history
+            .iter()
+            .find(|item| item.kind == EventKind::Sent)
+            .unwrap();
+        assert_eq!(whole.text, sent_body);
+        let short = view
+            .history
+            .iter()
+            .find(|item| item.kind == EventKind::Sent)
+            .unwrap();
+        assert!(short.text.chars().count() <= 80);
+        assert!(short.text.starts_with("Hi Ines"));
     }
 }

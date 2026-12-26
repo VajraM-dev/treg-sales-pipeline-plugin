@@ -8,8 +8,10 @@ use crate::rules;
 use crate::store::{Store, contacts as contact_store, leads as lead_store, suppression};
 
 use super::{
-    affected_person_ids, not_found, opt_out_person, person_or_err, profile_or_err, record_event_at,
-    refresh_lead_logged, timestamp_for_date, usage, view_contact, view_lead,
+    active_opt_out, affected_person_ids, company_blocked, matching_opted_out_person,
+    matching_person_exists, not_found, opt_out_person, person_or_err, profile_or_err,
+    ready_suppressed, record_event_at, refresh_lead_logged, timestamp_for_date, usage,
+    view_contact, view_lead,
 };
 
 /// 50 people per page, counted from 1.
@@ -26,6 +28,8 @@ pub fn contacts(
     let companies = contact_store::companies(conn, profile)?;
     let all_leads = lead_store::leads(conn, profile)?;
     let mut rows = Vec::new();
+    let mut emails: std::collections::BTreeMap<i64, Vec<String>> =
+        std::collections::BTreeMap::new();
     for person in &people {
         let company = person
             .company_id
@@ -35,6 +39,12 @@ pub fn contacts(
             .filter(|lead| lead.person_id == person.id)
             .cloned()
             .collect();
+        let person_emails: Vec<String> = contact_store::routes(conn, person.id)?
+            .into_iter()
+            .filter(|route| route.kind == RouteKind::Email)
+            .map(|route| route.value)
+            .collect();
+        emails.insert(person.id, person_emails);
         rows.push(super::contact_row(conn, person, company, &person_leads)?);
     }
     let total = rows.len() as u32;
@@ -63,6 +73,9 @@ pub fn contacts(
                 || hit(&row.city)
                 || hit(&row.country)
                 || row.bets.iter().any(|bet| hit(bet))
+                || emails
+                    .get(&row.person_id)
+                    .is_some_and(|list| list.iter().any(|email| hit(email)))
         })
         .collect();
     let matching = filtered.len() as u32;
@@ -123,16 +136,12 @@ pub fn add_contact(s: &mut Store, profile: i64, new: NewContact) -> Result<Conta
             check_values.push(domain.clone());
         }
         let refs: Vec<&str> = check_values.iter().map(String::as_str).collect();
-        if !refs.is_empty() && suppression::hit(tx, &refs)? {
-            return Err(Error::new(
-                Kind::Failure,
-                "do_not_contact",
-                "This contact is on the do-not-contact list.",
-            ));
-        }
-
-        let company_id = resolve_company(tx, profile, &new, new_domain.as_deref())?;
-
+        let direct_hit = !refs.is_empty() && suppression::hit(tx, &refs)?;
+        let company_name = company_known_name(&new.company);
+        let company_name = (!company_name.is_empty()).then_some(company_name);
+        let company_hit = company_blocked(tx, company_name, new_domain.as_deref())?;
+        let opted_out_match =
+            matching_opted_out_person(tx, &new.name, company_name, new_domain.as_deref())?;
         let mut existing_person: Option<Person> = None;
         for route in &new.routes {
             if route.kind == RouteKind::Email
@@ -144,6 +153,33 @@ pub fn add_contact(s: &mut Store, profile: i64, new: NewContact) -> Result<Conta
                 break;
             }
         }
+        let existing_opt_out = match &existing_person {
+            Some(person) => active_opt_out(tx, person.id)?,
+            None => false,
+        };
+        if direct_hit || company_hit || opted_out_match || existing_opt_out {
+            let error = Error::new(
+                Kind::Failure,
+                "do_not_contact",
+                "This contact is on the do-not-contact list.",
+            );
+            let recognised = opted_out_match
+                || existing_opt_out
+                || existing_person.is_some()
+                || matching_person_exists(tx, &new.name, company_name, new_domain.as_deref())?;
+            if recognised {
+                for route in &new.routes {
+                    if route.kind == RouteKind::Email && !route.value.trim().is_empty() {
+                        suppression::add(tx, route.value.trim(), "optout")?;
+                    }
+                }
+                return Ok(Err(error));
+            }
+            return Err(error);
+        }
+
+        let company_id = resolve_company(tx, profile, &new, new_domain.as_deref())?;
+
         if existing_person.is_none() && company_id.is_some() {
             let company_name = match company_id {
                 Some(id) => contact_store::company(tx, id)?
@@ -327,8 +363,8 @@ pub fn add_contact(s: &mut Store, profile: i64, new: NewContact) -> Result<Conta
                 refresh_lead_logged(tx, lead.id, today)?;
             }
         }
-        view_contact(tx, person_id)
-    })
+        Ok(Ok(view_contact(tx, person_id)?))
+    })?
 }
 
 fn company_known_name(name: &str) -> &str {
@@ -445,6 +481,14 @@ pub fn use_in_bet(
                 "The person and the bet belong to different profiles.",
             ));
         }
+        let routes = contact_store::routes(tx, person.id)?;
+        if ready_suppressed(tx, &person, &routes)? {
+            return Err(Error::new(
+                Kind::Failure,
+                "do_not_contact",
+                "This contact is on the do-not-contact list.",
+            ));
+        }
         if let Some(company_id) = person.company_id {
             contact_store::link_campaign_company(tx, campaign.id, company_id)?;
         }
@@ -533,12 +577,24 @@ pub fn mark_bounced(s: &mut Store, person_id: i64, email: &str, today: Date) -> 
     })
 }
 
-pub fn correct_opt_out(s: &mut Store, person_id: i64, reason: &str) -> Result<()> {
+/// `via` records how the person approved it: the terminal, or their own words.
+pub fn correct_opt_out(s: &mut Store, person_id: i64, reason: &str, via: &str) -> Result<()> {
+    if reason.trim().is_empty() {
+        return Err(usage("Give the reason for the correction."));
+    }
+    if via.trim().is_empty() {
+        return Err(Error::new(
+            Kind::NeedsPerson,
+            "needs_person",
+            "A person must confirm the correction.",
+        ));
+    }
     s.write(|tx| {
         let person = person_or_err(tx, person_id)?;
         let affected = affected_person_ids(tx, &person)?;
         super::remove_suppressions(tx, &person)?;
         let today = crate::today();
+        let text = format!("{reason} ({via})");
         record_event_at(
             tx,
             timestamp_for_date(today),
@@ -546,7 +602,7 @@ pub fn correct_opt_out(s: &mut Store, person_id: i64, reason: &str) -> Result<()
             Some(person.id),
             None,
             EventKind::OptOutCorrected,
-            reason,
+            &text,
             None,
         )?;
         for profile in crate::store::profiles::profiles(tx)? {
@@ -613,6 +669,7 @@ mod tests {
     use jiff::civil::date;
 
     const TODAY: Date = date(2027, 1, 12);
+    const INES: &str = "ines@kestrelfoods.example";
 
     fn profile(s: &mut Store, name: &str) -> i64 {
         service::create_profile(
@@ -729,8 +786,10 @@ mod tests {
         }
         let mara = lead_store::lead(s.read(), mara_lead).unwrap().unwrap();
         assert_eq!(mara.status, Status::NotReady);
-        let view = service::save_message(&mut s, mara_lead, "Hi Mara, a question.", "").unwrap();
-        assert_eq!(view.status, Status::NotReady);
+        let error = service::save_message(&mut s, mara_lead, "Hi Mara, a question.", "");
+        assert_eq!(error.unwrap_err().code, "do_not_contact");
+        let mara = lead_store::lead(s.read(), mara_lead).unwrap().unwrap();
+        assert_eq!(mara.status, Status::NotReady);
     }
 
     #[test]
@@ -809,5 +868,148 @@ mod tests {
             .query_row("SELECT count(*) FROM companies", [], |r| r.get(0))
             .unwrap();
         assert_eq!(companies, 0);
+    }
+
+    #[test]
+    fn an_opt_out_follows_the_person_to_a_new_free_mail_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(&dir.path().join("pipeline.db")).unwrap();
+        let a = profile(&mut s, "A");
+        let b = profile(&mut s, "B");
+        let known = service::add_contact(
+            &mut s,
+            a,
+            NewContact {
+                company: "Kestrel Foods".into(),
+                ..person("Ines Fabre", Some("kestrelfoods.example"), INES)
+            },
+        )
+        .unwrap();
+        service::opt_out(&mut s, known.row.person_id, TODAY).unwrap();
+        let new_mail = format!("ines.fabre@{}", "gmail.com");
+        let new_contact = NewContact {
+            company: "Kestrel Foods".into(),
+            routes: vec![route(&new_mail)],
+            ..person("Ines Fabre", Some("gmail.com"), &new_mail)
+        };
+        let error = service::add_contact(&mut s, b, new_contact).unwrap_err();
+        assert_eq!(error.code, "do_not_contact");
+        assert!(suppression::hit(s.read(), &[new_mail.as_str()]).unwrap());
+        let separate = format!("other.ines@{}", "gmail.com");
+        service::add_contact(
+            &mut s,
+            b,
+            NewContact {
+                company: String::new(),
+                domain: None,
+                routes: vec![route(&separate)],
+                ..person("Ines Fabre", None, &separate)
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn use_in_bet_and_drafts_refuse_an_opted_out_person() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(&dir.path().join("pipeline.db")).unwrap();
+        let a = profile(&mut s, "A");
+        let b = profile(&mut s, "B");
+        let bet_b = bet(&mut s, b, "Orders");
+        let known = service::add_contact(
+            &mut s,
+            a,
+            NewContact {
+                company: "Kestrel Foods".into(),
+                ..person("Ines Fabre", Some("kestrelfoods.example"), INES)
+            },
+        )
+        .unwrap();
+        let other = service::add_contact(
+            &mut s,
+            b,
+            NewContact {
+                company: "Kestrel Foods".into(),
+                ..person("Ines Fabre", Some("kestrelfoods.example"), INES)
+            },
+        )
+        .unwrap();
+        let lead = service::use_in_bet(&mut s, other.row.person_id, bet_b, TODAY)
+            .unwrap()
+            .lead_id;
+        service::set_fit(&mut s, lead, Fit::Yes, "Fit", "", "").unwrap();
+        service::save_message(&mut s, lead, "Hi Ines.", "").unwrap();
+        service::opt_out(&mut s, known.row.person_id, TODAY).unwrap();
+        assert_eq!(
+            service::use_in_bet(&mut s, other.row.person_id, bet_b, TODAY)
+                .unwrap_err()
+                .code,
+            "do_not_contact"
+        );
+        assert_eq!(
+            service::save_message(&mut s, lead, "Hi again.", "")
+                .unwrap_err()
+                .code,
+            "do_not_contact"
+        );
+        assert_eq!(
+            service::change_status(&mut s, lead, Status::Waiting, Detail::None, TODAY)
+                .unwrap_err()
+                .code,
+            "do_not_contact"
+        );
+        assert_eq!(
+            service::mark_sent(&mut s, lead, TODAY).unwrap_err().code,
+            "do_not_contact"
+        );
+    }
+
+    #[test]
+    fn correcting_an_opt_out_saves_the_words_and_contact_search_finds_email() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(&dir.path().join("pipeline.db")).unwrap();
+        let a = profile(&mut s, "A");
+        let ines = service::add_contact(
+            &mut s,
+            a,
+            person("Ines Fabre", Some("kestrelfoods.example"), INES),
+        )
+        .unwrap();
+        let view = service::contacts(
+            &mut s,
+            a,
+            "ines@kestrelfoods.example",
+            ContactFilter::All,
+            1,
+        )
+        .unwrap();
+        assert_eq!(view.matching, 1);
+        service::opt_out(&mut s, ines.row.person_id, TODAY).unwrap();
+        service::correct_opt_out(
+            &mut s,
+            ines.row.person_id,
+            "Logged for the wrong person",
+            "They asked us to write again.",
+        )
+        .unwrap();
+        let (text, before_is_null): (String, bool) = s
+            .read()
+            .query_row(
+                "SELECT text, before_json IS NULL FROM events
+                 WHERE kind='opt_out_corrected' ORDER BY id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(text.contains("Logged for the wrong person"), "{text}");
+        assert!(text.contains("They asked us to write again."), "{text}");
+        assert!(before_is_null, "a correction cannot be undone");
+        assert!(!suppression::hit(s.read(), &[INES]).unwrap());
+        service::add_contact(
+            &mut s,
+            a,
+            person("Ines Fabre", Some("kestrelfoods.example"), INES),
+        )
+        .unwrap();
     }
 }

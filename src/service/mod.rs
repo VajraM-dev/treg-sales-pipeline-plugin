@@ -30,7 +30,7 @@ use crate::rules::{self, CountryRule, CountryRules, Missing};
 use crate::store::leads as lead_store;
 use crate::store::messages;
 use crate::store::profiles as profile_store;
-use crate::store::{self};
+use crate::store::{self, Store, suppression};
 
 pub(crate) fn failure(code: &'static str, message: &str) -> Error {
     Error::new(Kind::Failure, code, message)
@@ -163,12 +163,19 @@ pub(crate) fn explain_missing(missing: &Missing) -> String {
         Missing::Fit => "Missing: a fit".into(),
         Missing::Route => "Missing: an email address".into(),
         Missing::VerifiedEmail => "Missing: verified email".into(),
+        Missing::CountryConsent(country) if country.trim().is_empty() => {
+            "Missing: their country".into()
+        }
         Missing::CountryConsent(country) => {
             format!("{country}: cold email needs consent.")
+        }
+        Missing::CountryUnknown(country) if country.trim().is_empty() => {
+            "Missing: their country".into()
         }
         Missing::CountryUnknown(country) => {
             format!("Check the email rules for {country}.")
         }
+        Missing::Source => "Missing: where you found them".into(),
         Missing::Message => "Missing: a message".into(),
     }
 }
@@ -439,7 +446,7 @@ fn visible_event(event: &Event) -> bool {
         && !(event.kind == EventKind::Status && event.text.trim().is_empty())
 }
 
-fn sent_title(conn: &Connection, event: &Event) -> String {
+pub(crate) fn sent_title(conn: &Connection, event: &Event) -> String {
     if let Some(lead) = event
         .before_json
         .as_ref()
@@ -527,6 +534,16 @@ pub(crate) fn history_item(
     })
 }
 
+/// The lead view shows a short version of each history entry.
+fn shorten_history(text: &str) -> String {
+    if text.chars().count() <= 80 {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(79).collect();
+    out.push('…');
+    out
+}
+
 pub(crate) fn person_history(conn: &Connection, person_id: i64) -> crate::Result<Vec<HistoryItem>> {
     let mut items = Vec::new();
     for event in lead_store::events_for_person(conn, person_id)? {
@@ -551,6 +568,33 @@ pub(crate) fn person_history(conn: &Connection, person_id: i64) -> crate::Result
 pub(crate) fn view_lead(conn: &Connection, lead_id: i64, today: Date) -> crate::Result<LeadView> {
     let lead = lead_or_err(conn, lead_id)?;
     view_lead_for(conn, &lead, today)
+}
+
+pub fn lead(s: &mut Store, lead_id: i64, today: Date) -> crate::Result<LeadView> {
+    let conn = s.read();
+    let lead = lead_or_err(conn, lead_id)?;
+    view_lead_for(conn, &lead, today)
+}
+
+pub fn lead_list(
+    s: &mut Store,
+    profile: i64,
+    status: Option<Status>,
+    bet: Option<i64>,
+    today: Date,
+) -> crate::Result<Vec<LeadView>> {
+    let conn = s.read();
+    profile_or_err(conn, profile)?;
+    let mut views = Vec::new();
+    for lead in lead_store::leads(conn, profile)? {
+        if status.is_some_and(|wanted| lead.status != wanted)
+            || bet.is_some_and(|wanted| lead.campaign_id != wanted)
+        {
+            continue;
+        }
+        views.push(view_lead_for(conn, &lead, today)?);
+    }
+    Ok(views)
 }
 
 pub(crate) fn view_lead_for(
@@ -579,12 +623,16 @@ pub(crate) fn view_lead_for(
     let rules = CountryRules::shipped();
     let draft = messages::draft(conn, lead.id)?;
     let has_draft = draft.is_some();
-    let missing = if lead.status == Status::NotReady {
+    let usable = rules::usable_email(&person, &routes, &rules);
+    let missing = if lead.status == Status::NotReady
+        || (lead.status != Status::Closed
+            && message_kind(lead) != MessageKind::Answer
+            && usable.is_none())
+    {
         missing_text(lead, &person, &routes, has_draft, &rules, &profile)
     } else {
         None
     };
-    let usable = rules::usable_email(&person, &routes, &rules);
     let chosen_id = usable.map(|route| route.id);
     let email = usable.map(|route| route.value.clone());
     let rule =
@@ -659,7 +707,9 @@ pub(crate) fn view_lead_for(
     let next_step = display_next_step(lead, today);
     let mut history = Vec::new();
     for event in &active_events {
-        history.push(history_item(conn, event, Some(campaign.title.clone()))?);
+        let mut item = history_item(conn, event, Some(campaign.title.clone()))?;
+        item.text = shorten_history(&item.text);
+        history.push(item);
     }
     let mut routes = routes;
     if let Some(chosen) = chosen_id
@@ -721,15 +771,14 @@ pub(crate) fn view_contact(conn: &Connection, person_id: i64) -> crate::Result<C
         None => Vec::new(),
     };
     let events = lead_store::events_for_person(conn, person.id)?;
-    let optout_event = events
+    let latest_optout = events
         .iter()
-        .find(|event| !event.undone && event.kind == EventKind::OptOut);
-    let corrected_event = events
-        .iter()
-        .find(|event| !event.undone && event.kind == EventKind::OptOutCorrected);
-    let opted_out_on = match (optout_event, corrected_event) {
-        (Some(optout), Some(corrected)) if corrected.id > optout.id => None,
-        (Some(optout), _) => Some(utc_date(optout.at)),
+        .filter(|event| {
+            !event.undone && matches!(event.kind, EventKind::OptOut | EventKind::OptOutCorrected)
+        })
+        .max_by_key(|event| event.id);
+    let opted_out_on = match latest_optout {
+        Some(event) if event.kind == EventKind::OptOut => Some(utc_date(event.at)),
         _ => None,
     };
     let domain = company.as_ref().and_then(|c| c.domain.clone());
@@ -806,18 +855,7 @@ pub(crate) fn contact_row(
         .optional()?;
     let last_contact = last.map(utc_date);
     let routes = crate::store::contacts::routes(conn, person.id)?;
-    let mut values: Vec<String> = routes
-        .iter()
-        .filter(|route| route.kind == RouteKind::Email)
-        .map(|route| route.value.clone())
-        .collect();
-    if let Some(domain) = company.and_then(|c| c.domain.as_deref())
-        && !rules::is_shared_domain(domain)
-    {
-        values.push(domain.to_string());
-    }
-    let refs: Vec<&str> = values.iter().map(String::as_str).collect();
-    let blocked = !refs.is_empty() && crate::store::suppression::hit(conn, &refs)?;
+    let blocked = ready_suppressed(conn, person, &routes)?;
     let newest = leads.iter().max_by_key(|lead| lead.id);
     let state = if blocked {
         ContactState::DoNotContact
@@ -953,6 +991,169 @@ pub(crate) fn suppress_person(tx: &Transaction, person: &Person, kind: &str) -> 
     Ok(())
 }
 
+pub(crate) fn active_opt_out(conn: &Connection, person_id: i64) -> crate::Result<bool> {
+    let mut latest: Option<Event> = None;
+    for event in lead_store::events_for_person(conn, person_id)? {
+        if event.undone || !matches!(event.kind, EventKind::OptOut | EventKind::OptOutCorrected) {
+            continue;
+        }
+        if latest.as_ref().is_none_or(|current| event.id > current.id) {
+            latest = Some(event);
+        }
+    }
+    Ok(latest.is_some_and(|event| event.kind == EventKind::OptOut))
+}
+
+pub(crate) fn company_blocked(
+    conn: &Connection,
+    name: Option<&str>,
+    domain: Option<&str>,
+) -> crate::Result<bool> {
+    let name = name.map(str::trim).filter(|value| !value.is_empty());
+    let domain = domain.map(str::trim).filter(|value| !value.is_empty());
+    let mut domains: Vec<String> = Vec::new();
+    if let Some(domain) = domain {
+        domains.push(domain.to_ascii_lowercase());
+    }
+    if let Some(name) = name
+        && let Ok(normalized) = rules::normalize_domain(name)
+        && !rules::is_shared_domain(&normalized)
+    {
+        domains.push(normalized);
+    }
+    let mut stmt = conn.prepare("SELECT name, domain FROM companies")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+    })?;
+    for row in rows {
+        let (other_name, other_domain) = row?;
+        let other_name = other_name.trim();
+        let other_domain = other_domain.unwrap_or_default();
+        let other_domain = other_domain.trim();
+        let matches = name.is_some_and(|value| {
+            other_name.eq_ignore_ascii_case(value) || other_domain.eq_ignore_ascii_case(value)
+        }) || domain.is_some_and(|value| {
+            other_domain.eq_ignore_ascii_case(value) || other_name.eq_ignore_ascii_case(value)
+        });
+        if matches && !other_domain.is_empty() && !rules::is_shared_domain(other_domain) {
+            domains.push(other_domain.to_ascii_lowercase());
+        }
+    }
+    domains.sort();
+    domains.dedup();
+    for value in &domains {
+        if suppression::hit(conn, &[value.as_str()])? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn same_company(
+    target_name: Option<&str>,
+    target_domain: Option<&str>,
+    other_name: Option<&str>,
+    other_domain: Option<&str>,
+) -> bool {
+    let target_name = target_name.map(str::trim).filter(|value| !value.is_empty());
+    let target_domain = target_domain
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && !rules::is_shared_domain(value));
+    let other_name = other_name.map(str::trim).filter(|value| !value.is_empty());
+    let other_domain = other_domain
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && !rules::is_shared_domain(value));
+    if target_name.is_none() && target_domain.is_none() {
+        return false;
+    }
+    if other_name.is_none() && other_domain.is_none() {
+        return false;
+    }
+    if let (Some(left), Some(right)) = (target_domain, other_domain)
+        && left.eq_ignore_ascii_case(right)
+    {
+        return true;
+    }
+    if let (Some(left), Some(right)) = (target_name, other_name)
+        && left.eq_ignore_ascii_case(right)
+    {
+        return true;
+    }
+    if let (Some(left), Some(right)) = (target_name, other_domain)
+        && left.eq_ignore_ascii_case(right)
+    {
+        return true;
+    }
+    if let (Some(left), Some(right)) = (target_domain, other_name)
+        && left.eq_ignore_ascii_case(right)
+    {
+        return true;
+    }
+    false
+}
+
+pub(crate) fn matching_opted_out_person(
+    conn: &Connection,
+    name: &str,
+    company_name: Option<&str>,
+    company_domain: Option<&str>,
+) -> crate::Result<bool> {
+    matching_person(conn, name, company_name, company_domain, true)
+}
+
+pub(crate) fn matching_person_exists(
+    conn: &Connection,
+    name: &str,
+    company_name: Option<&str>,
+    company_domain: Option<&str>,
+) -> crate::Result<bool> {
+    matching_person(conn, name, company_name, company_domain, false)
+}
+
+fn matching_person(
+    conn: &Connection,
+    name: &str,
+    company_name: Option<&str>,
+    company_domain: Option<&str>,
+    opted_out_only: bool,
+) -> crate::Result<bool> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok(false);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT p.id, p.name, c.name, c.domain FROM people p
+         LEFT JOIN companies c ON c.id = p.company_id",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, Option<String>>(3)?,
+        ))
+    })?;
+    let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+    for (person_id, other_name, other_company, other_domain) in rows.drain(..) {
+        if !other_name.trim().eq_ignore_ascii_case(name) {
+            continue;
+        }
+        if !same_company(
+            company_name,
+            company_domain,
+            other_company.as_deref(),
+            other_domain.as_deref(),
+        ) {
+            continue;
+        }
+        if !opted_out_only || active_opt_out(conn, person_id)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn ready_suppressed(
     conn: &Connection,
     person: &Person,
@@ -975,18 +1176,38 @@ pub(crate) fn ready_suppressed(
             }
         }
     }
-    if let Some(company_id) = person.company_id
-        && let Some(company) = crate::store::contacts::company(conn, company_id)?
-        && let Some(domain) = company.domain
-        && !rules::is_shared_domain(&domain)
+    let company = match person.company_id {
+        Some(company_id) => crate::store::contacts::company(conn, company_id)?,
+        None => None,
+    };
+    if let Some(company) = &company
+        && let Some(domain) = &company.domain
+        && !rules::is_shared_domain(domain)
     {
-        values.push(domain);
+        values.push(domain.clone());
     }
-    if values.is_empty() {
-        return Ok(false);
+    if !values.is_empty() {
+        let refs: Vec<&str> = values.iter().map(String::as_str).collect();
+        if suppression::hit(conn, &refs)? {
+            return Ok(true);
+        }
     }
-    let refs: Vec<&str> = values.iter().map(String::as_str).collect();
-    crate::store::suppression::hit(conn, &refs)
+    if let Some(company) = &company
+        && company_blocked(conn, Some(&company.name), company.domain.as_deref())?
+    {
+        return Ok(true);
+    }
+    if active_opt_out(conn, person.id)? {
+        return Ok(true);
+    }
+    let company_name = company.as_ref().map(|company| company.name.as_str());
+    let company_domain = company
+        .as_ref()
+        .and_then(|company| company.domain.as_deref());
+    if matching_opted_out_person(conn, &person.name, company_name, company_domain)? {
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 pub(crate) fn affected_person_ids(conn: &Connection, target: &Person) -> crate::Result<Vec<i64>> {

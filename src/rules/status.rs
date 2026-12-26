@@ -14,6 +14,7 @@ pub enum Missing {
     VerifiedEmail,
     CountryConsent(String),
     CountryUnknown(String),
+    Source,
     Message,
 }
 
@@ -22,12 +23,19 @@ fn explain(missing: &Missing) -> String {
         Missing::Fit => "Set the fit to yes or maybe first.".into(),
         Missing::Route => "Add an email address first.".into(),
         Missing::VerifiedEmail => "Add a verified email address first.".into(),
+        Missing::CountryConsent(country) if country.trim().is_empty() => {
+            "Missing: their country".into()
+        }
         Missing::CountryConsent(country) => {
             format!("Record consent before emailing {country}.")
+        }
+        Missing::CountryUnknown(country) if country.trim().is_empty() => {
+            "Missing: their country".into()
         }
         Missing::CountryUnknown(country) => {
             format!("Check the email rules for {country} before emailing.")
         }
+        Missing::Source => "Missing: where you found them".into(),
         Missing::Message => "Draft a message first.".into(),
     }
 }
@@ -73,18 +81,28 @@ pub fn missing(
     if valid.is_empty() {
         return Some(Missing::VerifiedEmail);
     }
-    if usable_email(person, routes, rules).is_none() {
-        let needs_consent = valid.iter().any(|route| {
-            matches!(
-                rules.email(&person.country, super::is_named_address(&route.value)),
-                super::Permission::ConsentNeeded
-            )
-        });
-        return Some(if needs_consent {
-            Missing::CountryConsent(person.country.clone())
-        } else {
-            Missing::CountryUnknown(person.country.clone())
-        });
+    let usable = match usable_email(person, routes, rules) {
+        Some(route) => route,
+        None => {
+            let needs_consent = valid.iter().any(|route| {
+                matches!(
+                    rules.email(&person.country, super::is_named_address(&route.value)),
+                    super::Permission::ConsentNeeded
+                )
+            });
+            return Some(if needs_consent {
+                Missing::CountryConsent(person.country.clone())
+            } else {
+                Missing::CountryUnknown(person.country.clone())
+            });
+        }
+    };
+    let rule = rules.rule(&person.country, super::is_named_address(&usable.value));
+    if super::needs_source(rule)
+        && person.source_label.trim().is_empty()
+        && person.source_url.trim().is_empty()
+    {
+        return Some(Missing::Source);
     }
     if !has_draft {
         return Some(Missing::Message);
