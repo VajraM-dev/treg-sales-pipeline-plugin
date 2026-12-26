@@ -215,3 +215,5 @@ jobs:
           } finally {
             Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
           }
+          # The refused install above left its exit code behind, which would fail this step.
+          exit 0
