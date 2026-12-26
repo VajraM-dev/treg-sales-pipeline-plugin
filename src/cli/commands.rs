@@ -804,6 +804,14 @@ fn usage(message: impl Into<String>) -> Error {
     Error::new(Kind::Usage, "usage", message)
 }
 
+fn plural<T: Copy + PartialEq + From<u8>>(
+    count: T,
+    one: &'static str,
+    many: &'static str,
+) -> &'static str {
+    if count == T::from(1u8) { one } else { many }
+}
+
 fn required(value: Option<String>, flag: &str) -> Result<String> {
     value.ok_or_else(|| usage(format!("Pass {flag} or --file PATH.")))
 }
@@ -997,7 +1005,7 @@ fn cmd_open(demo_mode: bool) -> Result<Answer> {
         );
     }
     let token = web::auth::new_token()?;
-    let (mut s, demo_dir) = if demo_mode {
+    let (s, demo_dir) = if demo_mode {
         let dir = std::env::temp_dir().join(format!(
             "pipeline-demo-{}-{}",
             std::process::id(),
@@ -1562,10 +1570,11 @@ fn cmd_research(command: ResearchCommand) -> Result<Answer> {
             let client = find_treg()?;
             let estimate = recipes::estimate(&client, &recipe, &campaign, rows)?;
             let text = format!(
-                "Likely cost: {}, maximum cost: {} across {} calls.",
+                "Likely cost: {}, maximum cost: {} across {} {}.",
                 usd_text(estimate.likely_micro),
                 usd_text(estimate.max_micro),
-                estimate.calls
+                estimate.calls,
+                plural(estimate.calls, "call", "calls")
             );
             Answer::new(estimate, &["pipeline budget approve ID USD"], text)
         }
@@ -1770,17 +1779,26 @@ fn cmd_request(command: RequestCommand) -> Result<Answer> {
 fn cmd_import(from: &Path, yes: bool) -> Result<Answer> {
     let plan = import::plan(from)?;
     let summary = format!(
-        "{} profiles, {} bets, {} companies, {} people, {} messages, {} lookups and {} blocked entries; {} unresolved, {} music campaigns skipped, {} notes.",
+        "{} {}, {} {}, {} {}, {} {}, {} {}, {} {} and {} {}; {} unresolved, {} {} skipped, {} {}.",
         plan.counts.profiles,
+        plural(plan.counts.profiles, "profile", "profiles"),
         plan.counts.bets,
+        plural(plan.counts.bets, "bet", "bets"),
         plan.counts.companies,
+        plural(plan.counts.companies, "company", "companies"),
         plan.counts.people,
+        plural(plan.counts.people, "person", "people"),
         plan.counts.messages,
+        plural(plan.counts.messages, "message", "messages"),
         plan.counts.lookups,
+        plural(plan.counts.lookups, "lookup", "lookups"),
         plan.counts.blocked,
+        plural(plan.counts.blocked, "blocked entry", "blocked entries"),
         plan.unresolved.len(),
         plan.music.len(),
-        plan.notes.len()
+        plural(plan.music.len(), "music campaign", "music campaigns"),
+        plan.notes.len(),
+        plural(plan.notes.len(), "note", "notes")
     );
     if !yes {
         let ok = confirm(&format!(
@@ -2154,8 +2172,13 @@ fn default_command() -> Result<Answer> {
                 match import::plan(&folder) {
                     Ok(plan) => match import::apply(&mut s, &plan) {
                         Ok(report) => println!(
-                            "Imported {} profiles, {} bets and {} people.",
-                            report.counts.profiles, report.counts.bets, report.counts.people
+                            "Imported {} {}, {} {} and {} {}.",
+                            report.counts.profiles,
+                            plural(report.counts.profiles, "profile", "profiles"),
+                            report.counts.bets,
+                            plural(report.counts.bets, "bet", "bets"),
+                            report.counts.people,
+                            plural(report.counts.people, "person", "people")
                         ),
                         Err(error) => println!("The import failed: {}", error.message),
                     },
@@ -2274,11 +2297,15 @@ fn menu_loop(s: &mut Store) -> Result<Answer> {
         };
         let state = service::state(s, profile.id, crate::today())?;
         let today = service::today(s, profile.id, crate::today())?;
+        let total = today.replies.len() + today.followups.len() + today.first_messages.len();
+        let waiting = today.replies.len();
         let heading = format!(
-            "Sales Pipeline 2.0          Profile: {}\n\n  {} people to contact today, {} replies waiting",
+            "Sales Pipeline 2.0          Profile: {}\n\n  {} {} to contact today, {} {} waiting",
             profile.name,
-            today.replies.len() + today.followups.len() + today.first_messages.len(),
-            today.replies.len()
+            total,
+            plural(total, "person", "people"),
+            waiting,
+            plural(waiting, "reply", "replies")
         );
         let items = vec![
             Item {
@@ -2478,10 +2505,13 @@ fn interactive_settings() -> Result<Answer> {
             let folder = Path::new(&folder);
             let plan = import::plan(folder)?;
             let ok = confirm(&format!(
-                "Import {} profiles, {} bets and {} people from {}?",
+                "Import {} {}, {} {} and {} {} from {}?",
                 plan.counts.profiles,
+                plural(plan.counts.profiles, "profile", "profiles"),
                 plan.counts.bets,
+                plural(plan.counts.bets, "bet", "bets"),
                 plan.counts.people,
+                plural(plan.counts.people, "person", "people"),
                 folder.display()
             ))?;
             if !ok {

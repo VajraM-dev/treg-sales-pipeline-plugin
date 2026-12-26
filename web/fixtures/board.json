@@ -75,7 +75,7 @@
       "status": "not_ready",
       "status_since": "2027-01-11",
       "next_step": "Check their email",
-      "missing": "A verified email.",
+      "missing": "Missing: verified email",
       "stale": false
     },
     {

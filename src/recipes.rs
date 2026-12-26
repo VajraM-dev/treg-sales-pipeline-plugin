@@ -44,8 +44,6 @@ struct RecipeFile {
 #[derive(Debug, Clone, Deserialize)]
 struct RecipeDef {
     id: String,
-    #[serde(default)]
-    title: String,
     steps: Vec<StepDef>,
 }
 
@@ -1456,7 +1454,6 @@ mod tests {
 
     #[derive(Debug, Clone)]
     struct RecordedCall {
-        endpoint: String,
         body: Value,
         key: String,
     }
@@ -1517,7 +1514,7 @@ mod tests {
         fn call(
             &self,
             _method: Method,
-            endpoint: &str,
+            _endpoint: &str,
             body: &Value,
             _cap: i64,
             idem_key: &str,
@@ -1525,7 +1522,6 @@ mod tests {
             let number = {
                 let mut calls = self.calls.lock().unwrap();
                 calls.push(RecordedCall {
-                    endpoint: endpoint.to_string(),
                     body: body.clone(),
                     key: idem_key.to_string(),
                 });

@@ -321,7 +321,10 @@ fn a_lead_waits_for_your_postal_address() {
     let ines = lead(&mut s, a, bet, verified("Ines Fabre", DOMAIN, INES)).lead;
     let view = service::save_message(&mut s, ines, "Hi Ines, a question.", "").unwrap();
     assert_eq!(view.status, Status::NotReady);
-    assert_eq!(view.missing.as_deref(), Some("Your postal address"));
+    assert_eq!(
+        view.missing.as_deref(),
+        Some("Missing: your postal address")
+    );
     let error =
         service::change_status(&mut s, ines, Status::Ready, Detail::None, TODAY).unwrap_err();
     assert_eq!(error.code, "not_ready");

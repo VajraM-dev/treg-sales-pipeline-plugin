@@ -195,7 +195,6 @@ fn active_rank(status: Status) -> Option<u8> {
 
 #[derive(Clone, Default)]
 struct Config {
-    profile: String,
     campaign: String,
     sender: String,
     signature: String,
@@ -210,17 +209,11 @@ struct Config {
     evidence: String,
 }
 
-fn parse_config(value: &Value, profile: &str, campaign: &str) -> Config {
-    let profile_text = field_text(value, "profile");
+fn parse_config(value: &Value, campaign: &str) -> Config {
     let campaign_text = field_text(value, "campaign");
     let calendar = field_text(value, "calendar");
     let evidence = field_text(value, "evidence");
     Config {
-        profile: if profile_text.is_empty() {
-            profile.to_string()
-        } else {
-            profile_text
-        },
         campaign: if campaign_text.is_empty() {
             campaign.to_string()
         } else {
@@ -453,7 +446,7 @@ fn load(from: &Path) -> Result<OldData> {
                 music.push(format!("{profile}/{slug} is available in a later version."));
                 continue;
             }
-            let config = parse_config(&value, &profile, &slug);
+            let config = parse_config(&value, &slug);
             let (accounts, research) = load_crm(&campaign_dir)?;
             campaigns.push(OldCampaign {
                 profile: profile.clone(),
@@ -725,7 +718,6 @@ fn name_fits_email(email: &str, name: &str) -> bool {
     };
     let last = tokens.last().unwrap_or(first);
     let joined: String = tokens.concat();
-    let last_initial = last.chars().next().map(String::from).unwrap_or_default();
     let first_initial = first.chars().next().map(String::from).unwrap_or_default();
     if local_compact == joined
         || local_compact == *first

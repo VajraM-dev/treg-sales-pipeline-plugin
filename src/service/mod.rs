@@ -160,16 +160,16 @@ pub(crate) fn usable_rule<'a>(
 
 pub(crate) fn explain_missing(missing: &Missing) -> String {
     match missing {
-        Missing::Fit => "Set the fit.".into(),
-        Missing::Route => "An email address.".into(),
-        Missing::VerifiedEmail => "A verified email.".into(),
+        Missing::Fit => "Missing: a fit".into(),
+        Missing::Route => "Missing: an email address".into(),
+        Missing::VerifiedEmail => "Missing: verified email".into(),
         Missing::CountryConsent(country) => {
             format!("{country}: cold email needs consent.")
         }
         Missing::CountryUnknown(country) => {
             format!("Check the email rules for {country}.")
         }
-        Missing::Message => "A message.".into(),
+        Missing::Message => "Missing: a message".into(),
     }
 }
 
@@ -254,6 +254,8 @@ fn display_next_step(lead: &Lead, today: Date) -> String {
             Some(due) if lead.sent_count <= 1 => {
                 if due == today {
                     "Follow-up 1 of 2, due today".to_string()
+                } else if due < today {
+                    format!("Follow-up 1 of 2, was due {}", format_short_date(due))
                 } else {
                     format!("Follow-up 1 of 2, due {}", format_short_date(due))
                 }
@@ -261,6 +263,8 @@ fn display_next_step(lead: &Lead, today: Date) -> String {
             Some(due) if lead.sent_count == 2 => {
                 if due == today {
                     "Last follow-up, today".to_string()
+                } else if due < today {
+                    format!("Last follow-up, was due {}", format_short_date(due))
                 } else {
                     format!("Last follow-up, {}", format_short_date(due))
                 }
@@ -268,6 +272,8 @@ fn display_next_step(lead: &Lead, today: Date) -> String {
             Some(due) => {
                 if due == today {
                     "Wait for a reply, due today".to_string()
+                } else if due < today {
+                    format!("Wait for a reply, was due {}", format_short_date(due))
                 } else {
                     format!("Wait for a reply, due {}", format_short_date(due))
                 }
@@ -286,7 +292,7 @@ fn display_next_step(lead: &Lead, today: Date) -> String {
             .clone()
             .map(|reason| format!("Closed: {reason}"))
             .unwrap_or_else(|| "Closed".to_string()),
-        Status::NotReady => "Finish the missing item".to_string(),
+        Status::NotReady => String::new(),
     }
 }
 
@@ -310,7 +316,7 @@ pub(crate) fn missing_text(
     }
     let rule = usable_rule(person, routes, rules);
     if needs_postal(rule) && profile.postal_address.trim().is_empty() {
-        return Some("Your postal address".into());
+        return Some("Missing: your postal address".into());
     }
     None
 }
@@ -324,7 +330,7 @@ pub(crate) fn refresh_lead(tx: &Transaction, lead_id: i64, today: Date) -> crate
     let rules = CountryRules::shipped();
     let has_draft = messages::draft(tx, lead.id)?.is_some();
     let missing = missing_text(&lead, &person, &routes, has_draft, &rules, &profile);
-    let suppressed = ready_suppressed(tx, &person, &routes, &rules)?;
+    let suppressed = ready_suppressed(tx, &person, &routes)?;
     match lead.status {
         Status::NotReady => {
             if missing.is_none()
@@ -427,12 +433,79 @@ pub(crate) fn other_profile_warning(
     Ok((count > 0).then(|| "Another profile is already talking to this company.".to_string()))
 }
 
-pub(crate) fn history_item(event: &Event, bet: Option<String>) -> HistoryItem {
+fn visible_event(event: &Event) -> bool {
+    !event.undone
+        && event.kind != EventKind::Drafted
+        && !(event.kind == EventKind::Status && event.text.trim().is_empty())
+}
+
+fn sent_title(conn: &Connection, event: &Event) -> String {
+    if let Some(lead) = event
+        .before_json
+        .as_ref()
+        .and_then(|value| value.get("lead"))
+    {
+        let status = lead
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let sent_count = lead.get("sent_count").and_then(Value::as_u64).unwrap_or(0);
+        if status == Status::Replied.as_str() {
+            return "You sent an answer".into();
+        }
+        if sent_count == 0 {
+            return "You sent the first message".into();
+        }
+        return format!("You sent follow-up {sent_count}");
+    }
+    let Some(lead_id) = event.lead_id else {
+        return "You sent a message".into();
+    };
+    let rows: Vec<(MessageKind, Timestamp)> = conn
+        .prepare(
+            "SELECT kind, sent_at FROM messages
+             WHERE lead_id = ?1 AND sent_at IS NOT NULL ORDER BY id",
+        )
+        .and_then(|mut stmt| {
+            let rows = stmt.query_map([lead_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()
+        })
+        .unwrap_or_default();
+    let Some(target) = rows.iter().rposition(|(_, sent_at)| *sent_at == event.at) else {
+        return "You sent a message".into();
+    };
+    let mut followups = 0u32;
+    for (kind, _) in rows.iter().take(target + 1) {
+        match kind {
+            MessageKind::First | MessageKind::Answer => followups = 0,
+            MessageKind::Followup => followups += 1,
+        }
+    }
+    match rows[target].0 {
+        MessageKind::First => "You sent the first message".into(),
+        MessageKind::Answer => "You sent an answer".into(),
+        MessageKind::Followup => format!("You sent follow-up {followups}"),
+    }
+}
+
+pub(crate) fn history_item(
+    conn: &Connection,
+    event: &Event,
+    bet: Option<String>,
+) -> crate::Result<HistoryItem> {
     let title = match event.kind {
         EventKind::Found => "Found",
         EventKind::Checked => "Email verified",
         EventKind::Drafted => "Saved a message",
-        EventKind::Sent => "You sent a message",
+        EventKind::Sent => {
+            return Ok(HistoryItem {
+                at: event.at,
+                bet,
+                kind: event.kind,
+                title: sent_title(conn, event),
+                text: event.text.clone(),
+            });
+        }
         EventKind::Reply => "They replied",
         EventKind::Meeting => "You set a meeting",
         EventKind::Status => "Status changed",
@@ -445,29 +518,19 @@ pub(crate) fn history_item(event: &Event, bet: Option<String>) -> HistoryItem {
         EventKind::Note => "Note",
     }
     .to_string();
-    HistoryItem {
+    Ok(HistoryItem {
         at: event.at,
         bet,
         kind: event.kind,
         title,
         text: event.text.clone(),
-    }
-}
-
-pub(crate) fn lead_history(conn: &Connection, lead: &Lead) -> crate::Result<Vec<HistoryItem>> {
-    let campaign = profile_store::campaign(conn, lead.campaign_id)?;
-    let bet = campaign.map(|c| c.title);
-    Ok(lead_store::events_for_lead(conn, lead.id)?
-        .into_iter()
-        .filter(|event| !event.undone)
-        .map(|event| history_item(&event, bet.clone()))
-        .collect())
+    })
 }
 
 pub(crate) fn person_history(conn: &Connection, person_id: i64) -> crate::Result<Vec<HistoryItem>> {
     let mut items = Vec::new();
     for event in lead_store::events_for_person(conn, person_id)? {
-        if event.undone {
+        if !visible_event(&event) {
             continue;
         }
         let bet = match event.lead_id {
@@ -480,7 +543,7 @@ pub(crate) fn person_history(conn: &Connection, person_id: i64) -> crate::Result
                 .map(|campaign| campaign.title),
             None => None,
         };
-        items.push(history_item(&event, bet));
+        items.push(history_item(conn, &event, bet)?);
     }
     Ok(items)
 }
@@ -546,7 +609,7 @@ pub(crate) fn view_lead_for(
         }
     });
     let events = lead_store::events_for_lead(conn, lead.id)?;
-    let active_events: Vec<&Event> = events.iter().filter(|event| !event.undone).collect();
+    let active_events: Vec<&Event> = events.iter().filter(|event| visible_event(event)).collect();
     let newest_reply = active_events
         .iter()
         .find(|event| event.kind == EventKind::Reply);
@@ -593,10 +656,10 @@ pub(crate) fn view_lead_for(
         Status::NotReady => missing.clone().unwrap_or_else(|| "Not ready".to_string()),
     };
     let next_step = display_next_step(lead, today);
-    let history = active_events
-        .iter()
-        .map(|event| history_item(event, Some(campaign.title.clone())))
-        .collect();
+    let mut history = Vec::new();
+    for event in &active_events {
+        history.push(history_item(conn, event, Some(campaign.title.clone()))?);
+    }
     let mut routes = routes;
     if let Some(chosen) = chosen_id
         && let Some(position) = routes.iter().position(|route| route.id == chosen)
@@ -860,12 +923,6 @@ pub(crate) fn bet_view(conn: &Connection, campaign: &Campaign) -> crate::Result<
     })
 }
 
-pub(crate) fn person_lead_or_err(conn: &Connection, lead_id: i64) -> crate::Result<(Lead, Person)> {
-    let lead = lead_or_err(conn, lead_id)?;
-    let person = person_or_err(conn, lead.person_id)?;
-    Ok((lead, person))
-}
-
 pub(crate) fn profile_of_campaign(
     conn: &Connection,
     campaign: &Campaign,
@@ -898,7 +955,6 @@ pub(crate) fn ready_suppressed(
     conn: &Connection,
     person: &Person,
     routes: &[Route],
-    rules: &CountryRules,
 ) -> crate::Result<bool> {
     let mut values: Vec<String> = Vec::new();
     for route in routes
@@ -1180,5 +1236,31 @@ mod tests {
         assert!(view.history.iter().all(|item| item.kind != EventKind::Sent));
         let bets = service::bets(&mut s, profile).unwrap();
         assert_eq!(bets.bets[0].contacted, 0);
+    }
+    #[test]
+    fn a_past_due_followup_says_when_it_was_due() {
+        let lead = Lead {
+            id: 1,
+            campaign_id: 1,
+            person_id: 1,
+            status: Status::Waiting,
+            status_since: date(2026, 12, 18),
+            fit: Fit::Yes,
+            fit_reason: String::new(),
+            why_person: String::new(),
+            guess: String::new(),
+            next_step: String::new(),
+            due_on: Some(date(2026, 12, 24)),
+            skip_until: None,
+            snoozed_from: None,
+            sent_count: 1,
+            close_reason: None,
+            deal_minor: None,
+            deal_currency: None,
+        };
+        assert_eq!(
+            display_next_step(&lead, TODAY),
+            "Follow-up 1 of 2, was due Thu 24 Dec"
+        );
     }
 }

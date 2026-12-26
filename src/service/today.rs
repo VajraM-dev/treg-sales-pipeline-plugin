@@ -48,7 +48,7 @@ pub fn today(s: &mut Store, profile: i64, today: Date) -> Result<TodayView> {
     let mut followups = Vec::new();
     let mut ready = Vec::new();
     for lead in lead_store::leads(conn, profile)? {
-        if lead.skip_until.is_some_and(|until| until > today) {
+        if lead.fit == Fit::No || lead.skip_until.is_some_and(|until| until > today) {
             continue;
         }
         match lead.status {
@@ -112,6 +112,9 @@ pub fn board(s: &mut Store, profile: i64) -> Result<BoardView> {
     let today = crate::today();
     let mut cards = Vec::new();
     for lead in lead_store::leads(conn, profile)? {
+        if lead.fit == Fit::No {
+            continue;
+        }
         let view = view_lead_for(conn, &lead, today)?;
         cards.push(CardView {
             lead_id: view.lead_id,
@@ -234,5 +237,35 @@ mod tests {
         assert_eq!(error.message, "There is nothing to undo.");
         let lead_row = crate::store::leads::lead(s.read(), lead).unwrap().unwrap();
         assert_eq!(lead_row.status, Status::Closed);
+    }
+    #[test]
+    fn only_fit_no_leaves_the_working_list_and_contacts_stays_not_a_fit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(&dir.path().join("pipeline.db")).unwrap();
+        crate::demo::load(&mut s, TODAY).unwrap();
+        let profile = crate::store::profiles::current_profile(s.read())
+            .unwrap()
+            .unwrap()
+            .id;
+        let before = service::today(&mut s, profile, TODAY).unwrap();
+        let lead = before.replies[0].clone();
+        assert!(
+            service::board(&mut s, profile)
+                .unwrap()
+                .cards
+                .iter()
+                .any(|card| card.lead_id == lead.lead_id)
+        );
+        let view =
+            service::set_fit(&mut s, lead.lead_id, Fit::No, "Sells to consumers", "", "").unwrap();
+        assert_eq!(view.fit, Fit::No);
+        let today = service::today(&mut s, profile, TODAY).unwrap();
+        for leads in [&today.replies, &today.followups, &today.first_messages] {
+            assert!(leads.iter().all(|item| item.lead_id != lead.lead_id));
+        }
+        let board = service::board(&mut s, profile).unwrap();
+        assert!(board.cards.iter().all(|card| card.lead_id != lead.lead_id));
+        let contact = service::contact(&mut s, lead.person_id).unwrap();
+        assert_eq!(contact.row.state, crate::model::ContactState::NotAFit);
     }
 }

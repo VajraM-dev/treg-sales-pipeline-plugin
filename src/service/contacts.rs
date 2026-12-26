@@ -4,7 +4,7 @@ use rusqlite::{OptionalExtension, params};
 use crate::Result;
 use crate::error::{Error, Kind};
 use crate::model::*;
-use crate::rules::{self, CountryRules};
+use crate::rules;
 use crate::store::{Store, contacts as contact_store, leads as lead_store, suppression};
 
 use super::{
