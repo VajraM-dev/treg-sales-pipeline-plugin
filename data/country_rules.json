@@ -1,1 +1,466 @@
-[]
+[
+  {
+    "country": "France",
+    "address": "named",
+    "result": "allowed",
+    "conditions": [
+      "The offer relates to the person's job.",
+      "The first message says where the details came from and how to object.",
+      "Stop when the person or the company objects."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found your details here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.cnil.fr/fr/la-prospection-commerciale-par-courrier-electronique-sms-mms-et-automate-dappel",
+    "checked_on": "2026-12-26",
+    "note": "The French data protection authority says marketing to professionals can rely on legitimate interest and an easy right to object. It expects people whose details came from a third party to have been told about this use."
+  },
+  {
+    "country": "France",
+    "address": "generic",
+    "result": "allowed",
+    "conditions": [
+      "The address belongs to a company, not to one person.",
+      "Stop when the person or the company objects."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found this address here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.cnil.fr/fr/la-prospection-commerciale-par-courrier-electronique-sms-mms-et-automate-dappel",
+    "checked_on": "2026-12-26",
+    "note": "The French data protection authority says generic company addresses such as info@ are outside the rules for named people."
+  },
+  {
+    "country": "Ireland",
+    "address": "named",
+    "result": "allowed",
+    "conditions": [
+      "The address appears to be used mainly for the person's work.",
+      "The message relates only to that work.",
+      "The message has a valid address for objections.",
+      "Stop when the person or the company objects."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found your details here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.irishstatutebook.ie/eli/2011/si/336/made/en/print",
+    "checked_on": "2026-12-26",
+    "note": "S.I. 336 of 2011, regulation 13(2), 13(10) and 13(12). Read as made in 2011. Later amendments were not checked."
+  },
+  {
+    "country": "Ireland",
+    "address": "generic",
+    "result": "allowed",
+    "conditions": [
+      "The address belongs to a company, not to one person.",
+      "The message has a valid address for objections.",
+      "Stop when the person or the company objects."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found this address here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.irishstatutebook.ie/eli/2011/si/336/made/en/print",
+    "checked_on": "2026-12-26",
+    "note": "S.I. 336 of 2011, regulation 13(4), 13(10) and 13(12). Read as made in 2011. Later amendments were not checked."
+  },
+  {
+    "country": "Sweden",
+    "address": "named",
+    "result": "unknown",
+    "conditions": [],
+    "lines": [
+      "{postal_address}",
+      "I found your details here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/marknadsforingslag-2008486_sfs-2008-486/",
+    "checked_on": "2026-12-26",
+    "note": "Section 19 of the Marketing Act requires prior consent from natural persons. The Act does not say whether a named work address counts as one, and no official source read settles it."
+  },
+  {
+    "country": "Sweden",
+    "address": "generic",
+    "result": "allowed",
+    "conditions": [
+      "The address belongs to a company, not to one person or a sole trader.",
+      "The message has a valid address for objections.",
+      "Stop when the person or the company objects."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found this address here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/marknadsforingslag-2008486_sfs-2008-486/",
+    "checked_on": "2026-12-26",
+    "note": "The consent rule in section 19 of the Marketing Act covers natural persons only. Section 20 requires a valid address for objections, also when writing to a company."
+  },
+  {
+    "country": "Finland",
+    "address": "named",
+    "result": "allowed",
+    "conditions": [
+      "The person's role is essentially linked to what is offered.",
+      "The role was checked before writing and the check is recorded.",
+      "Stop when the person or the company objects."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found your details here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.tietosuoja.fi/en/information-and-instructions/direct-marketing/",
+    "checked_on": "2026-12-26",
+    "note": "The Data Protection Ombudsman allows this without consent only when the person's role is linked to the offer. Otherwise consent is needed."
+  },
+  {
+    "country": "Finland",
+    "address": "generic",
+    "result": "allowed",
+    "conditions": [
+      "The address is the company's general address.",
+      "Stop when the person or the company objects."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found this address here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.tietosuoja.fi/en/information-and-instructions/direct-marketing/",
+    "checked_on": "2026-12-26",
+    "note": "The Data Protection Ombudsman says consent is not needed for a general company address. A clear way to opt out is required."
+  },
+  {
+    "country": "Germany",
+    "address": "named",
+    "result": "consent_needed",
+    "conditions": [
+      "The recipient gave express consent before the first message."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found your details here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.gesetze-im-internet.de/englisch_uwg/englisch_uwg.html",
+    "checked_on": "2026-12-26",
+    "note": "Section 7(2) no. 2 of the Act against Unfair Competition covers every addressee, including companies. Read in the official English translation."
+  },
+  {
+    "country": "Germany",
+    "address": "generic",
+    "result": "consent_needed",
+    "conditions": [
+      "The recipient gave express consent before the first message."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found this address here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.gesetze-im-internet.de/englisch_uwg/englisch_uwg.html",
+    "checked_on": "2026-12-26",
+    "note": "Section 7(2) no. 2 of the Act against Unfair Competition covers every addressee, including companies. Read in the official English translation."
+  },
+  {
+    "country": "Netherlands",
+    "address": "named",
+    "result": "consent_needed",
+    "conditions": [
+      "The recipient gave consent before the first message, and this can be shown."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found your details here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://repository.officiele-overheidspublicaties.nl/bwb/BWBR0009950/2026-08-15_0/xml/BWBR0009950_2026-08-15_0.xml",
+    "checked_on": "2026-12-26",
+    "note": "Article 11.7 of the Telecommunications Act also covers companies. Its exception is narrow: an address the recipient published for receiving unsolicited marketing, used for that purpose."
+  },
+  {
+    "country": "Netherlands",
+    "address": "generic",
+    "result": "consent_needed",
+    "conditions": [
+      "The recipient gave consent before the first message, and this can be shown."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found this address here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://repository.officiele-overheidspublicaties.nl/bwb/BWBR0009950/2026-08-15_0/xml/BWBR0009950_2026-08-15_0.xml",
+    "checked_on": "2026-12-26",
+    "note": "Article 11.7 of the Telecommunications Act also covers companies. Its exception is narrow: an address the recipient published for receiving unsolicited marketing, used for that purpose."
+  },
+  {
+    "country": "Denmark",
+    "address": "named",
+    "result": "consent_needed",
+    "conditions": [
+      "The recipient gave consent before the first message."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found your details here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://forbrugerombudsmanden.dk/media/1czlccaz/spamvejledningen-2026.pdf",
+    "checked_on": "2026-12-26",
+    "note": "The Consumer Ombudsman's 2026 guide says the ban covers companies too, for both a general inbox such as info@ and an employee's own address."
+  },
+  {
+    "country": "Denmark",
+    "address": "generic",
+    "result": "consent_needed",
+    "conditions": [
+      "The recipient gave consent before the first message."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found this address here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://forbrugerombudsmanden.dk/media/1czlccaz/spamvejledningen-2026.pdf",
+    "checked_on": "2026-12-26",
+    "note": "The Consumer Ombudsman's 2026 guide says the ban covers companies too, for both a general inbox such as info@ and an employee's own address."
+  },
+  {
+    "country": "Norway",
+    "address": "named",
+    "result": "consent_needed",
+    "conditions": [
+      "The person gave consent before the first message."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found your details here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.forbrukertilsynet.no/lov-og-rett/veiledninger-og-retningslinjer/forbrukertilsynets-veiledning-markedsforing-via-e-post-sms-o-l",
+    "checked_on": "2026-12-26",
+    "note": "The Consumer Authority says section 15 of the Marketing Control Act covers a person's own work address, even when the offer is for the company."
+  },
+  {
+    "country": "Norway",
+    "address": "generic",
+    "result": "allowed",
+    "conditions": [
+      "The address does not belong to one specific person. If unsure, do not write.",
+      "Stop when the person or the company objects."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found this address here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.forbrukertilsynet.no/lov-og-rett/veiledninger-og-retningslinjer/forbrukertilsynets-veiledning-markedsforing-via-e-post-sms-o-l",
+    "checked_on": "2026-12-26",
+    "note": "The Consumer Authority says marketing may be sent to addresses such as post@ that do not belong to a specific person."
+  },
+  {
+    "country": "United Kingdom",
+    "address": "named",
+    "result": "allowed",
+    "conditions": [
+      "The employer is a limited company, another body corporate or a Scottish partnership. Sole traders and other partnerships need consent.",
+      "The message identifies the sender and has a valid address for objections.",
+      "Stop when the person or the company objects."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found your details here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.legislation.gov.uk/uksi/2003/2426/regulation/22",
+    "checked_on": "2026-12-26",
+    "note": "Regulation 22 of the 2003 Privacy and Electronic Communications Regulations covers individual subscribers only. Under regulation 2, the subscriber is whoever holds the service contract, so for a work address this is read as the employer. Data protection law still applies. The regulator's own guidance could not be opened."
+  },
+  {
+    "country": "United Kingdom",
+    "address": "generic",
+    "result": "allowed",
+    "conditions": [
+      "The organisation is a limited company, another body corporate or a Scottish partnership. Sole traders and other partnerships need consent.",
+      "The message identifies the sender and has a valid address for objections.",
+      "Stop when the person or the company objects."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found this address here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.legislation.gov.uk/uksi/2003/2426/regulation/22",
+    "checked_on": "2026-12-26",
+    "note": "Regulation 22 of the 2003 Privacy and Electronic Communications Regulations covers individual subscribers only. Regulation 23 requires a valid address for objections."
+  },
+  {
+    "country": "United States",
+    "address": "named",
+    "result": "allowed",
+    "conditions": [
+      "The sender and subject lines are truthful.",
+      "The message has a postal address and a working way to opt out for at least 30 days.",
+      "Opt-outs are honoured within 10 business days."
+    ],
+    "lines": [
+      "This message is a commercial solicitation.",
+      "{postal_address}",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.govinfo.gov/content/pkg/USCODE-2023-title15/html/USCODE-2023-title15-chap103-sec7704.htm",
+    "checked_on": "2026-12-26",
+    "note": "CAN-SPAM Act, 15 U.S.C. 7704. It sets conditions and does not require prior consent. It does not separate named from generic addresses. State laws were not checked."
+  },
+  {
+    "country": "United States",
+    "address": "generic",
+    "result": "allowed",
+    "conditions": [
+      "The sender and subject lines are truthful.",
+      "The message has a postal address and a working way to opt out for at least 30 days.",
+      "Opt-outs are honoured within 10 business days."
+    ],
+    "lines": [
+      "This message is a commercial solicitation.",
+      "{postal_address}",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.govinfo.gov/content/pkg/USCODE-2023-title15/html/USCODE-2023-title15-chap103-sec7704.htm",
+    "checked_on": "2026-12-26",
+    "note": "CAN-SPAM Act, 15 U.S.C. 7704. It sets conditions and does not require prior consent. It does not separate named from generic addresses. State laws were not checked."
+  },
+  {
+    "country": "India",
+    "address": "named",
+    "result": "unknown",
+    "conditions": [],
+    "lines": [
+      "{postal_address}",
+      "I found your details here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.meity.gov.in/static/uploads/2024/06/2bf1f0e9f04e6fb4f8fef35e82c42aa5.pdf",
+    "checked_on": "2026-12-26",
+    "note": "The Digital Personal Data Protection Act 2023 requires consent or a listed legitimate use, and starts in stages. No official source read settles whether it covers cold email to a work address today."
+  },
+  {
+    "country": "India",
+    "address": "generic",
+    "result": "unknown",
+    "conditions": [],
+    "lines": [
+      "{postal_address}",
+      "I found this address here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.meity.gov.in/static/uploads/2024/06/2bf1f0e9f04e6fb4f8fef35e82c42aa5.pdf",
+    "checked_on": "2026-12-26",
+    "note": "No official source read states a rule for cold email to a general company address."
+  },
+  {
+    "country": "Spain",
+    "address": "named",
+    "result": "consent_needed",
+    "conditions": [
+      "The recipient asked for or expressly authorised the message beforehand."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found your details here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.boe.es/buscar/act.php?id=BOE-A-2002-13758",
+    "checked_on": "2026-12-26",
+    "note": "Article 21 of Law 34/2002 covers all recipients and makes no exception for companies."
+  },
+  {
+    "country": "Spain",
+    "address": "generic",
+    "result": "consent_needed",
+    "conditions": [
+      "The recipient asked for or expressly authorised the message beforehand."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found this address here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.boe.es/buscar/act.php?id=BOE-A-2002-13758",
+    "checked_on": "2026-12-26",
+    "note": "Article 21 of Law 34/2002 covers all recipients and makes no exception for companies."
+  },
+  {
+    "country": "Italy",
+    "address": "named",
+    "result": "consent_needed",
+    "conditions": [
+      "The recipient gave consent before the first message."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found your details here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.garanteprivacy.it/home/docweb/-/docweb-display/docweb/2542348",
+    "checked_on": "2026-12-26",
+    "note": "The data protection authority's 2013 guidelines say prior consent is required and that companies are covered. Consent must come before the first message. Asking for consent by email is itself marketing."
+  },
+  {
+    "country": "Italy",
+    "address": "generic",
+    "result": "consent_needed",
+    "conditions": [
+      "The recipient gave consent before the first message."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found this address here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://www.garanteprivacy.it/home/docweb/-/docweb-display/docweb/2542348",
+    "checked_on": "2026-12-26",
+    "note": "The data protection authority's 2013 guidelines say prior consent is required and that companies are covered. Consent must come before the first message. Asking for consent by email is itself marketing."
+  },
+  {
+    "country": "Luxembourg",
+    "address": "named",
+    "result": "unknown",
+    "conditions": [],
+    "lines": [
+      "{postal_address}",
+      "I found your details here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://legilux.public.lu/eli/etat/leg/loi/2005/05/30/n4",
+    "checked_on": "2026-12-26",
+    "note": "Article 11 of the Act of 30 May 2005 requires consent from subscribers and users, then limits this to subscribers who are natural persons. It does not say how a named work address is treated."
+  },
+  {
+    "country": "Luxembourg",
+    "address": "generic",
+    "result": "allowed",
+    "conditions": [
+      "The address belongs to a company, not to one person or a sole trader.",
+      "The message identifies the sender and has a valid address for objections.",
+      "Stop when the person or the company objects."
+    ],
+    "lines": [
+      "{postal_address}",
+      "I found this address here: {source}.",
+      "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+    ],
+    "source_url": "https://legilux.public.lu/eli/etat/leg/loi/2005/05/30/n4",
+    "checked_on": "2026-12-26",
+    "note": "Article 11(5) of the Act of 30 May 2005 limits the consent rule to subscribers who are natural persons. Read in the consolidated text of 25 December 2020."
+  }
+]
