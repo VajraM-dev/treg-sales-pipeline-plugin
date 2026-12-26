@@ -43,12 +43,13 @@ main() {
       ;;
   esac
 
-  version="${PIPELINE_VERSION:-2.0.0}"
-  case "$version" in
-    v*) tag="$version" ;;
-    *) tag="v$version" ;;
+  releases="https://github.com/VajraM-dev/treg-sales-pipeline-plugin/releases"
+  case "${PIPELINE_VERSION:-}" in
+    '') base="$releases/latest/download" ;;
+    v*) base="$releases/download/$PIPELINE_VERSION" ;;
+    *) base="$releases/download/v$PIPELINE_VERSION" ;;
   esac
-  base="${PIPELINE_BASE_URL:-https://github.com/VajraM-dev/treg-sales-pipeline-plugin/releases/download/$tag}"
+  base="${PIPELINE_BASE_URL:-$base}"
   base="${base%/}"
 
   case "$base" in
