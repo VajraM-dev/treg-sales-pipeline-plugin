@@ -110,6 +110,28 @@ fn old_domain(value: &str) -> String {
     rules::normalize_domain(raw).unwrap_or_else(|_| raw.trim_end_matches('.').to_ascii_lowercase())
 }
 
+fn source_host(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let after_scheme = match trimmed.split_once("://") {
+        Some((_, rest)) => rest,
+        None => trimmed,
+    };
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = match host_port.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => host,
+        _ => host_port,
+    };
+    host.trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
 fn history_entries(record: &Value) -> Vec<&Value> {
     record
         .get("history")
@@ -505,10 +527,10 @@ fn parse_person(item: &Value, raw: &Value, is_main: bool) -> Option<PersonSpec> 
     };
     let source_label = {
         let own = field_text(item, "source_label");
-        if own.is_empty() {
-            "Imported from version 1".into()
-        } else {
+        if !own.is_empty() && own != "Imported from version 1" {
             own
+        } else {
+            source_host(&source_url)
         }
     };
     Some(PersonSpec {
@@ -547,7 +569,7 @@ fn merge_person(into: &mut PersonSpec, from: PersonSpec) {
     if into.source_url.is_empty() {
         into.source_url = from.source_url;
     }
-    if into.source_label == "Imported from version 1" && !from.source_label.is_empty() {
+    if into.source_label.is_empty() && !from.source_label.is_empty() {
         into.source_label = from.source_label;
     }
     into.is_main |= from.is_main;
@@ -2459,5 +2481,49 @@ mod tests {
             )
             .unwrap();
         assert_eq!(state, LookupState::Held);
+    }
+
+    #[test]
+    fn imported_sources_use_the_link_host_or_stay_empty() {
+        let old = TestOld::new();
+        old.campaign("studio", "spring");
+        old.account(
+            "studio",
+            "spring",
+            "kestrelfoods.example",
+            json!({
+                "contact": "Owen Achterberg", "source_url": "",
+                "contacts": [contact("Nora Vale")],
+            }),
+        );
+        let (mut s, _dir) = test_db();
+        old.import(&mut s);
+        let main: String = s
+            .read()
+            .query_row(
+                "SELECT source_label FROM people WHERE name = 'Owen Achterberg'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(main, "");
+        let other: String = s
+            .read()
+            .query_row(
+                "SELECT source_label FROM people WHERE name = 'Nora Vale'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(other, "directory.example");
+        let count: i64 = s
+            .read()
+            .query_row(
+                "SELECT count(*) FROM people WHERE source_label = 'Imported from version 1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
     }
 }

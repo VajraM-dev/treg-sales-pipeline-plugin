@@ -53,7 +53,9 @@ pub fn today(s: &mut Store, profile: i64, today: Date) -> Result<TodayView> {
         }
         match lead.status {
             Status::Replied => replies.push(lead),
-            Status::Waiting if lead.due_on.is_some_and(|due| due <= today) => {
+            Status::Waiting
+                if lead.sent_count < 3 && lead.due_on.is_some_and(|due| due <= today) =>
+            {
                 followups.push(lead);
             }
             Status::Ready => ready.push(lead),
@@ -234,7 +236,10 @@ mod tests {
             .unwrap();
         assert_eq!(snapshots, 0);
         let error = service::undo(&mut s, profile).unwrap_err();
-        assert_eq!(error.message, "There is nothing to undo.");
+        assert_eq!(
+            error.message,
+            "The last change was a budget approval, and it cannot be undone."
+        );
         let lead_row = crate::store::leads::lead(s.read(), lead).unwrap().unwrap();
         assert_eq!(lead_row.status, Status::Closed);
     }
@@ -267,5 +272,88 @@ mod tests {
         assert!(board.cards.iter().all(|card| card.lead_id != lead.lead_id));
         let contact = service::contact(&mut s, lead.person_id).unwrap();
         assert_eq!(contact.row.state, crate::model::ContactState::NotAFit);
+    }
+
+    #[test]
+    fn a_third_message_is_not_listed_in_today_on_its_closing_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(&dir.path().join("pipeline.db")).unwrap();
+        let profile = service::create_profile(
+            &mut s,
+            NewProfile {
+                name: "A".into(),
+                kind: ProfileKind::Agency,
+                sender_name: "Alex Sample".into(),
+                signature: "Alex Sample".into(),
+                postal_address: "1 Sample Street, Dublin, Ireland".into(),
+                weekly_target: None,
+                calendar_url: None,
+            },
+        )
+        .unwrap()
+        .id;
+        let bet = service::create_bet(
+            &mut s,
+            profile,
+            NewBet {
+                title: "Orders".into(),
+                countries: vec!["Ireland".into()],
+                ..NewBet::default()
+            },
+        )
+        .unwrap()
+        .campaign_id;
+        service::approve_budget(&mut s, bet, 1_000_000, "dashboard").unwrap();
+        service::set_bet_state(&mut s, bet, CampaignState::Running).unwrap();
+        let person = service::add_contact(
+            &mut s,
+            profile,
+            NewContact {
+                name: "Ines Fabre".into(),
+                role: "Operations Director".into(),
+                city: "Dublin".into(),
+                country: "Ireland".into(),
+                company: "Kestrel Foods".into(),
+                domain: Some("kestrelfoods.example".into()),
+                industry: String::new(),
+                size: String::new(),
+                routes: vec![NewRoute {
+                    kind: RouteKind::Email,
+                    value: "ines@kestrelfoods.example".into(),
+                    checked: Some((CheckResult::Valid, date(2027, 1, 11))),
+                    consent_source: Some("Asked us to write".into()),
+                    consent_on: Some(date(2027, 1, 10)),
+                }],
+                signals: vec![],
+                source_label: "Directory".into(),
+                source_url: "https://directory.example/team".into(),
+                found_on: date(2027, 1, 8),
+            },
+        )
+        .unwrap()
+        .row
+        .person_id;
+        let lead = service::use_in_bet(&mut s, person, bet, TODAY)
+            .unwrap()
+            .lead_id;
+        service::set_fit(&mut s, lead, Fit::Yes, "Fit", "", "").unwrap();
+        service::change_status(&mut s, lead, Status::Waiting, Detail::None, TODAY).unwrap();
+        s.write(|tx| {
+            tx.execute(
+                "UPDATE leads SET sent_count = 3, due_on = ?1 WHERE id = ?2",
+                rusqlite::params![TODAY, lead],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let view = service::today(&mut s, profile, TODAY).unwrap();
+        assert!(view.followups.iter().all(|item| item.lead_id != lead));
+        s.write(|tx| {
+            tx.execute("UPDATE leads SET sent_count = 2 WHERE id = ?1", [lead])?;
+            Ok(())
+        })
+        .unwrap();
+        let view = service::today(&mut s, profile, TODAY).unwrap();
+        assert!(view.followups.iter().any(|item| item.lead_id == lead));
     }
 }
