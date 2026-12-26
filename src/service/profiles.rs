@@ -3,16 +3,12 @@ use jiff::{SignedDuration, Timestamp, ToSpan};
 
 use crate::Result;
 use crate::model::*;
-use crate::rules::{self, CountryRules};
 use crate::store::{
-    self, Store, contacts as contact_store, leads as lead_store, messages,
-    profiles as profile_store, requests as request_store,
+    self, Store, contacts as contact_store, leads as lead_store, profiles as profile_store,
+    requests as request_store,
 };
 
-use super::{
-    person_or_err, profile_or_err, record_event, record_event_at, refresh_lead_logged, usage,
-    utc_date,
-};
+use super::{profile_or_err, record_event, refresh_lead_logged, usage, utc_date};
 
 pub fn create_profile(s: &mut Store, new: NewProfile) -> Result<ProfileView> {
     let name = new.name.trim().to_string();

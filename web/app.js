@@ -235,12 +235,6 @@ function fitText(fit, reason) {
   return `Not a fit${r}`;
 }
 
-function missingText(value) {
-  if (!value) return '';
-  if (/^a verified email\.?$/i.test(value)) return 'Missing: verified email';
-  return value;
-}
-
 function appendHighlighted(node, body, fact) {
   const text = body || '';
   const markText = fact || '';
@@ -378,6 +372,13 @@ function renderHeader() {
     else b.removeAttribute('aria-current');
   }
 
+  if (state && state.demo) {
+    if (!$('#dm')) select.after(el('span', { class: 'demo', id: 'dm' }, 'Demo, invented data'));
+  } else {
+    const dm = $('#dm');
+    if (dm) dm.remove();
+  }
+
   const wk = $('#wk');
   clear(wk);
   if (state && state.week) {
@@ -386,7 +387,7 @@ function renderHeader() {
       el('b', {}, String(state.week.sent)),
       ` of ${state.week.target} sent, `,
       el('b', {}, String(state.week.replies)),
-      ' replies, ',
+      state.week.replies === 1 ? ' reply, ' : ' replies, ',
       el('b', {}, String(state.week.meetings)),
       state.week.meetings === 1 ? ' meeting' : ' meetings'
     );
@@ -728,7 +729,6 @@ let lastChangedLead = null;
 
 function boardCard(card) {
   const days = Math.max(0, daysBetween(card.status_since, todayStr()));
-  const note = card.next_step || 'No next step set.';
   const article = el('article', {
     class: 'k' + (card.stale ? ' stale' : ''),
     draggable: 'true',
@@ -736,9 +736,8 @@ function boardCard(card) {
   });
   article.append(el('b', {}, card.name));
   article.append(el('div', {}, [card.company, card.city].filter(Boolean).join(', ')));
-  article.append(el('p', {}, note));
-  const missing = missingText(card.missing);
-  if (missing) article.append(el('p', { class: 'warnb' }, missing));
+  if (card.missing) article.append(el('p', { class: 'warnb' }, card.missing));
+  else article.append(el('p', {}, card.next_step || 'No next step set.'));
   const select = el('select', { 'aria-label': `Status of ${card.name}` }, STATUS_VALUES.map(v => el('option', { value: v }, statusLabel(v))));
   select.value = card.status;
   select.addEventListener('change', () => {
@@ -767,7 +766,7 @@ function startBoardMove(leadId, to, onCancel) {
     return;
   }
   if (to === 'ready' && card.missing) {
-    toast(`${card.name} is not ready: ${missingText(card.missing)}`);
+    toast(`${card.name} is not ready: ${card.missing}`);
     if (onCancel) onCancel();
     return;
   }
@@ -786,7 +785,7 @@ function startStatusChange(lead, to, onCancel, fromBoard) {
     return;
   }
   if (to === 'ready' && lead.missing) {
-    toast(`${lead.name} is not ready: ${missingText(lead.missing)}`);
+    toast(`${lead.name} is not ready: ${lead.missing}`);
     if (onCancel) onCancel();
     return;
   }
@@ -922,7 +921,7 @@ function betArticle(bet) {
   middle.append(el('div', { class: 'nums' },
     el('div', {}, el('b', {}, String(bet.contacted)), el('span', {}, 'contacted')),
     el('div', {}, el('b', {}, String(bet.replied)), el('span', {}, 'replied')),
-    el('div', {}, el('b', {}, String(bet.meetings)), el('span', {}, 'meetings'))
+    el('div', {}, el('b', {}, String(bet.meetings)), el('span', {}, bet.meetings === 1 ? 'meeting' : 'meetings'))
   ));
   let verdict;
   if (bet.state === 'suggested') verdict = 'Suggested by Claude, waiting for you';
@@ -1094,7 +1093,10 @@ function renderContacts() {
     const industryCell = el('td', {}, c.industry, el('small', {}, c.size));
     const betsList = c.bets || [];
     const foundFor = el('td', {}, betsList.length ? betsList[0] : 'Not in a bet yet');
-    if (betsList.length > 1) foundFor.append(el('small', {}, `and ${betsList.length - 1} earlier bet`));
+    if (betsList.length > 1) {
+      const earlier = betsList.length - 1;
+      foundFor.append(el('small', {}, `and ${earlier} earlier ${earlier === 1 ? 'bet' : 'bets'}`));
+    }
     const last = el('td', {}, c.last_contact ? fmtShortDate(c.last_contact) : 'Never');
     const chipClass = 'chip' + (c.state === 'replied' ? ' y' : c.state === 'do_not_contact' ? ' n' : c.state === 'not_ready' ? ' w' : '');
     const statusCell = el('td', {}, el('span', { class: chipClass }, contactLabel(c.state)));
@@ -1108,7 +1110,7 @@ function renderContacts() {
     });
     tbody.append(tr);
   }
-  if (view.matching > 0) cn.textContent = `${view.matching} of ${view.total} people`;
+  if (view.matching > 0) cn.textContent = `${view.matching} of ${view.total} ${view.total === 1 ? 'person' : 'people'}`;
   else cn.textContent = 'Nobody matches. Clear the search, or ask Claude to find people like this.';
   if (view.pages > 1) {
     cp.hidden = false;

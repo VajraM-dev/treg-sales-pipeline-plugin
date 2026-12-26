@@ -167,7 +167,7 @@ pub fn undo(s: &mut Store, profile: i64) -> Result<String> {
             }
         }
         lead_store::mark_undone(tx, event.id)?;
-        Ok(history_item(&event, None).title)
+        Ok(history_item(tx, &event, None)?.title)
     })
 }
 

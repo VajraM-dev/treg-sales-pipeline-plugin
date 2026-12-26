@@ -420,3 +420,24 @@ test('the page says when the server stops and recovers when it returns', async (
   await expect(page.locator('#notice')).toBeHidden({ timeout: 10000 });
   await expect(heading(page)).toHaveText('Ines Fabre-Lund');
 });
+
+test('the demo label shows in the header on every page when data is invented', async ({ page, app }) => {
+  app.db.state.demo = true;
+  await open(page, app);
+  const badge = page.locator('#dm');
+  await expect(badge).toHaveText('Demo, invented data');
+  await expect(badge).toBeVisible();
+  for (const name of ['Pipeline', 'Bets', 'Contacts', 'Today']) {
+    await nav(page, name);
+    await expect(badge).toHaveText('Demo, invented data');
+    await expect(badge).toBeVisible();
+  }
+});
+
+test('the demo label is absent for real data', async ({ page, app }) => {
+  app.db.state.demo = false;
+  await open(page, app);
+  await expect(page.locator('#dm')).toHaveCount(0);
+  await nav(page, 'Bets');
+  await expect(page.locator('#dm')).toHaveCount(0);
+});

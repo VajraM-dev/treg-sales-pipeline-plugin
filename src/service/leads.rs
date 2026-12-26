@@ -29,7 +29,7 @@ pub fn change_status(
         let rules = CountryRules::shipped();
         let draft = messages::draft(tx, lead.id)?;
         let raw_missing = rules::missing(&lead, &person, &routes, draft.is_some(), &rules);
-        let mut next = rules::change(&lead, to, &detail, raw_missing.as_ref(), today)?;
+        let next = rules::change(&lead, to, &detail, raw_missing.as_ref(), today)?;
         if next.status == Status::Ready
             && raw_missing.is_none()
             && super::needs_postal(usable_rule(&person, &routes, &rules))
@@ -45,7 +45,7 @@ pub fn change_status(
             next.status,
             Status::Ready | Status::Waiting | Status::Replied | Status::Meeting | Status::Snoozed
         );
-        if active && ready_suppressed(tx, &person, &routes, &rules)? {
+        if active && ready_suppressed(tx, &person, &routes)? {
             return Err(Error::new(
                 Kind::Failure,
                 "do_not_contact",
@@ -178,7 +178,7 @@ pub fn mark_sent(s: &mut Store, lead_id: i64, today: Date) -> Result<LeadView> {
                 .unwrap_or_else(|| "Finish the missing item first.".into());
             return Err(Error::new(Kind::Failure, "not_ready", text));
         }
-        if ready_suppressed(tx, &person, &routes, &rules)? {
+        if ready_suppressed(tx, &person, &routes)? {
             return Err(Error::new(
                 Kind::Failure,
                 "do_not_contact",
@@ -435,5 +435,70 @@ mod tests {
             .unwrap();
         assert_eq!(kind, "answer");
         assert_eq!(sent_body.as_deref(), Some("Hi again."));
+    }
+    #[test]
+    fn history_omits_noise_and_names_each_sent_message() {
+        let (_dir, mut s, profile, lead) = setup();
+        service::save_message(&mut s, lead, "Hi, first.", "").unwrap();
+        service::change_status(&mut s, lead, Status::Waiting, Detail::None, TODAY).unwrap();
+        service::mark_sent(&mut s, lead, TODAY).unwrap();
+        service::save_message(&mut s, lead, "Hi, follow up one.", "").unwrap();
+        service::mark_sent(&mut s, lead, TODAY).unwrap();
+        service::save_message(&mut s, lead, "Hi, follow up two.", "").unwrap();
+        service::mark_sent(&mut s, lead, TODAY).unwrap();
+        service::change_status(
+            &mut s,
+            lead,
+            Status::Replied,
+            Detail::Reply {
+                kind: ReplyKind::Question,
+                text: "How does it work?".into(),
+                until: None,
+            },
+            TODAY,
+        )
+        .unwrap();
+        service::save_message(&mut s, lead, "Hi, here is the answer.", "").unwrap();
+        let view = service::mark_sent(&mut s, lead, TODAY).unwrap();
+        let titles: Vec<&str> = view
+            .history
+            .iter()
+            .map(|item| item.title.as_str())
+            .collect();
+        for title in [
+            "You sent the first message",
+            "You sent follow-up 1",
+            "You sent follow-up 2",
+            "You sent an answer",
+        ] {
+            assert!(titles.contains(&title), "{title} missing from {titles:?}");
+        }
+        assert!(!titles.contains(&"You sent a message"), "{titles:?}");
+        for item in &view.history {
+            assert_ne!(item.kind, EventKind::Drafted, "{item:?}");
+            assert!(
+                item.kind != EventKind::Status || !item.text.is_empty(),
+                "{item:?}"
+            );
+        }
+        let person_id = crate::store::leads::lead(s.read(), lead)
+            .unwrap()
+            .unwrap()
+            .person_id;
+        let contact = service::contact(&mut s, person_id).unwrap();
+        let titles: Vec<&str> = contact
+            .history
+            .iter()
+            .map(|item| item.title.as_str())
+            .collect();
+        assert!(titles.contains(&"You sent follow-up 2"), "{titles:?}");
+        for item in &contact.history {
+            assert_ne!(item.kind, EventKind::Drafted, "{item:?}");
+            assert!(
+                item.kind != EventKind::Status || !item.text.is_empty(),
+                "{item:?}"
+            );
+        }
+        let _ = profile;
     }
 }

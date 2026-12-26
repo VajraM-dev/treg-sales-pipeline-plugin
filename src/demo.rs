@@ -7,8 +7,8 @@ use serde::Deserialize;
 
 use crate::error::{Error, Kind};
 use crate::model::{
-    CampaignState, CheckResult, Detail, Fit, NewBet, NewContact, NewProfile, NewRoute, NewSignal,
-    ReplyKind, RouteKind, Status,
+    CampaignState, CheckResult, Detail, Fit, Lookup, LookupState, NewBet, NewContact, NewProfile,
+    NewRoute, NewSignal, ReplyKind, RouteKind, Status,
 };
 use crate::store::{self, Store};
 use crate::{Result, service};
@@ -206,6 +206,7 @@ pub fn load(s: &mut Store, today: Date) -> Result<()> {
             CampaignState::Suggested => {}
         }
     }
+    save_lookups(s, &bets, today)?;
 
     for person in &people {
         let new = NewContact {
@@ -280,6 +281,147 @@ pub fn load(s: &mut Store, today: Date) -> Result<()> {
 
     s.write(|tx| store::set_meta(tx, "demo", "1"))?;
     Ok(())
+}
+
+fn save_lookups(s: &mut Store, bets: &HashMap<String, i64>, today: Date) -> Result<()> {
+    use serde_json::json;
+
+    let rows = [
+        (
+            "orders",
+            "find_companies",
+            "companies",
+            "treg.companies.search",
+            "demo-orders-companies",
+            18,
+            1_500_000,
+            Some(1_250_000),
+            LookupState::Done,
+            json!({"q": "Distributors with 50 to 400 staff", "limit": 10}),
+            Some(
+                json!({"output": {"companies": [{"name": "Kestrel Foods", "domain": "kestrelfoods.example"}]}}),
+            ),
+        ),
+        (
+            "orders",
+            "find_people",
+            "people",
+            "treg.people.search",
+            "demo-orders-people",
+            15,
+            1_500_000,
+            Some(1_070_000),
+            LookupState::Done,
+            json!({"company_domain": "kestrelfoods.example", "limit": 5}),
+            Some(json!({"output": {"people": [{"full_name": "Owen Achterberg"}]}})),
+        ),
+        (
+            "orders",
+            "find_emails",
+            "find",
+            "treg.people.email.find",
+            "demo-orders-email",
+            12,
+            1_000_000,
+            Some(800_000),
+            LookupState::Done,
+            json!({"full_name": "Owen Achterberg", "domain": "kestrelfoods.example"}),
+            Some(json!({"output": {"email": "owen@kestrelfoods.example"}})),
+        ),
+        (
+            "orders",
+            "find_emails",
+            "verify",
+            "treg.people.email.verify",
+            "demo-orders-verify",
+            2,
+            40_000,
+            None,
+            LookupState::Pending,
+            json!({"email": "mara@harbourpine.example"}),
+            None,
+        ),
+        (
+            "travel",
+            "find_companies",
+            "companies",
+            "treg.companies.search",
+            "demo-travel-companies",
+            22,
+            2_500_000,
+            Some(2_400_000),
+            LookupState::Done,
+            json!({"q": "Travel firms with 50 to 300 staff", "limit": 10}),
+            Some(
+                json!({"output": {"companies": [{"name": "Bluefen Travel", "domain": "bluefen.example"}]}}),
+            ),
+        ),
+        (
+            "travel",
+            "find_people",
+            "people",
+            "treg.people.search",
+            "demo-travel-people",
+            19,
+            2_500_000,
+            Some(2_150_000),
+            LookupState::Done,
+            json!({"company_domain": "bluefen.example", "limit": 5}),
+            Some(json!({"output": {"people": [{"full_name": "Ines Fabre"}]}})),
+        ),
+        (
+            "travel",
+            "find_emails",
+            "find",
+            "treg.people.email.find",
+            "demo-travel-email",
+            16,
+            2_500_000,
+            Some(1_900_000),
+            LookupState::Done,
+            json!({"full_name": "Ines Fabre", "domain": "bluefen.example"}),
+            Some(json!({"output": {"email": "ines@bluefen.example"}})),
+        ),
+    ];
+    s.write(|tx| {
+        for (
+            bet,
+            recipe,
+            step,
+            endpoint,
+            idem_key,
+            days_ago,
+            cap_micro,
+            charged_micro,
+            state,
+            request_json,
+            result_json,
+        ) in rows
+        {
+            let Some(&campaign_id) = bets.get(bet) else {
+                continue;
+            };
+            let lookup = Lookup {
+                id: 0,
+                campaign_id,
+                recipe: recipe.into(),
+                step: step.into(),
+                endpoint: endpoint.into(),
+                idem_key: idem_key.into(),
+                request_json,
+                cap_micro,
+                charged_micro,
+                state,
+                call_id: (state == LookupState::Done).then(|| format!("demo-{idem_key}")),
+                company_id: None,
+                person_id: None,
+                result_json,
+                at: service::timestamp_for_date(ago(today, days_ago)),
+            };
+            store::lookups::insert_lookup(tx, &lookup)?;
+        }
+        Ok(())
+    })
 }
 
 fn apply(s: &mut Store, lead_id: i64, action: &DemoAction, today: Date) -> Result<()> {
@@ -644,7 +786,6 @@ mod tests {
             assert_eq!(state.today, today);
             let today_view = service::today(&mut s, profile, today).unwrap();
             let board = service::board(&mut s, profile).unwrap();
-            let bets = service::bets(&mut s, profile).unwrap();
             let contacts = service::contacts(&mut s, profile, "", ContactFilter::All, 1).unwrap();
 
             for row in &contacts.people {
@@ -749,5 +890,28 @@ mod tests {
                 check_example_link(&signal.url);
             }
         }
+    }
+    #[test]
+    fn running_bets_show_spent_and_reserved_like_the_mockup() {
+        let (_dir, mut s, profile) = loaded(TODAY);
+        let bets = service::bets(&mut s, profile).unwrap();
+        let orders = bets
+            .bets
+            .iter()
+            .find(|bet| bet.title == "Distributors who still type in emailed orders")
+            .unwrap();
+        let budget = orders.budget.as_ref().unwrap();
+        assert_eq!(budget.charged_micro, 3_120_000);
+        assert_eq!(budget.reserved_micro, 40_000);
+        assert_eq!(budget.left_micro, 1_840_000);
+        let travel = bets
+            .bets
+            .iter()
+            .find(|bet| bet.title == "Travel firms with a growing support queue")
+            .unwrap();
+        let budget = travel.budget.as_ref().unwrap();
+        assert_eq!(budget.charged_micro, 6_450_000);
+        assert_eq!(budget.reserved_micro, 0);
+        assert_eq!(budget.left_micro, 1_550_000);
     }
 }

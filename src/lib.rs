@@ -1,5 +1,3 @@
-#![allow(unused, dead_code)]
-
 pub mod cli;
 pub mod demo;
 pub mod error;
