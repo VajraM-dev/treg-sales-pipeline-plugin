@@ -74,6 +74,7 @@ Work in rounds. In each round, for every campaign that still has money:
    who still works there and who owns the problem. Judge everyone with
    `pipeline lead fit`: `yes`, `maybe` or `no`, always with a reason, and for `yes` and `maybe` also `--why-person`
    (why them, in one sentence) and `--guess` (what we think troubles them; it is shown as a guess).
+   Do not guess from a name whether someone is a man or a woman: write "they" or leave it out.
    One person for each company is enough at first. Mark the others `no` with the reason that a colleague comes first.
 4. **Find emails.** `find_emails`, only after fit is set. If the check does not confirm an address, try the next best
    person at that company.
