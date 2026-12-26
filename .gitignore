@@ -15,3 +15,8 @@ __pycache__/
 **/exports/
 *.log
 .DS_Store
+.dev/
+/opencode.json
+target/
+node_modules/
+.superpowers/
