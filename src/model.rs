@@ -93,6 +93,10 @@ text_enum! {
     }
     Verdict { TooEarly = "too_early", EnoughToReview = "enough_to_review" }
     AgentState { Listening = "listening", Working = "working", Away = "away" }
+    PlanState { Draft = "draft", Approved = "approved", Finished = "finished", Stopped = "stopped" }
+    StepState { Todo = "todo", Doing = "doing", Done = "done", Skipped = "skipped" }
+    /// What an Excel file holds.
+    Scope { All = "all", Today = "today", Pipeline = "pipeline" }
 }
 
 /// The answer to the one question asked when a status changes.
@@ -312,6 +316,33 @@ pub struct Lookup {
     pub at: Timestamp,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    pub id: i64,
+    pub profile_id: i64,
+    pub state: PlanState,
+    pub suggested_micro: i64,
+    /// `None` until a person approves the plan.
+    pub limit_micro: Option<i64>,
+    /// Stored as a JSON list.
+    pub steps: Vec<PlanStep>,
+    pub summary: String,
+    pub created_at: Timestamp,
+    pub approved_via: Option<String>,
+    pub approved_at: Option<Timestamp>,
+    pub ended_at: Option<Timestamp>,
+}
+
+/// A row of `plan_campaigns`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanShare {
+    pub plan_id: i64,
+    pub campaign_id: i64,
+    /// Charged and reserved when the plan was approved.
+    pub spent_before_micro: i64,
+    pub allocated_micro: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Request {
     pub id: i64,
@@ -355,6 +386,12 @@ pub struct NewBet {
     pub proof: String,
     pub countries: Vec<String>,
     pub evidence: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct NewPlan {
+    pub campaigns: Vec<i64>,
+    pub suggested_usd: String,
 }
 
 /// Adding someone already known fills in or updates their details, including consent.
@@ -459,7 +496,10 @@ pub struct TodayView {
     pub date: Date,
     pub replies: Vec<LeadView>,
     pub followups: Vec<LeadView>,
+    /// Everyone who is ready, best first.
     pub first_messages: Vec<LeadView>,
+    /// How many first messages to send today to reach the weekly target.
+    pub suggested_today: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -483,8 +523,19 @@ pub struct LeadView {
     pub missing: Option<String>,
     pub fit: Fit,
     pub fit_reason: String,
+    /// The fit reason when nothing else was saved.
     pub why_person: String,
     pub guess: String,
+    pub industry: String,
+    pub size: String,
+    pub domain: Option<String>,
+    pub source_label: String,
+    pub source_url: String,
+    pub found_on: Date,
+    /// Newest first.
+    pub signals: Vec<Signal>,
+    /// Such as another profile already talking to this company.
+    pub warning: Option<String>,
     pub signal: Option<Signal>,
     /// True when the signal is 0 to 90 days old.
     pub reason_now: bool,
@@ -586,6 +637,80 @@ pub struct BudgetView {
     /// Ceilings of pending and held lookups.
     pub reserved_micro: i64,
     pub left_micro: i64,
+}
+
+/// Money counts from the plan's approval.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanView {
+    pub plan_id: i64,
+    pub state: PlanState,
+    pub suggested_micro: i64,
+    pub limit_micro: Option<i64>,
+    pub charged_micro: i64,
+    pub reserved_micro: i64,
+    pub left_micro: i64,
+    /// Not set aside for a campaign yet.
+    pub unallocated_micro: i64,
+    pub campaigns: Vec<PlanCampaign>,
+    pub steps: Vec<PlanStep>,
+    /// Newest first.
+    pub log: Vec<PlanLogItem>,
+    pub summary: String,
+    pub created_at: Timestamp,
+    pub approved_at: Option<Timestamp>,
+    pub ended_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanCampaign {
+    pub campaign_id: i64,
+    pub title: String,
+    pub segment: String,
+    pub buyer: String,
+    pub countries: Vec<String>,
+    pub evidence: String,
+    pub allocated_micro: i64,
+    pub charged_micro: i64,
+    pub reserved_micro: i64,
+    pub left_micro: i64,
+    pub companies: u32,
+    pub companies_fit: u32,
+    pub people: u32,
+    /// Those who fit, or may fit, and have a usable email address.
+    pub ready: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanStep {
+    /// Counts from 1.
+    pub number: u32,
+    pub title: String,
+    pub detail: String,
+    pub state: StepState,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanLogItem {
+    pub at: Timestamp,
+    pub campaign_id: Option<i64>,
+    pub campaign: Option<String>,
+    pub text: String,
+}
+
+/// `fit` is `None` until the company was checked for this campaign.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CampaignCompany {
+    pub company_id: i64,
+    pub name: String,
+    pub domain: Option<String>,
+    pub industry: String,
+    pub size: String,
+    pub city: String,
+    pub country: String,
+    pub fit: Option<bool>,
+    pub fit_reason: String,
+    pub people: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -255,7 +255,7 @@ pub fn load(s: &mut Store, today: Date) -> Result<()> {
                 return Err(Error::new(
                     Kind::Failure,
                     "usage",
-                    "The built-in demo data names an unknown bet.",
+                    "The built-in demo data names an unknown campaign.",
                 ));
             };
             let started = ago(

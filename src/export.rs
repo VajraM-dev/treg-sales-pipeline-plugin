@@ -1,16 +1,19 @@
 //! Writes one profile to an Excel file.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rust_xlsxwriter::{Workbook, XlsxError};
 
 use crate::Result;
 use crate::error::{Error, Kind};
+pub use crate::model::Scope;
 use crate::model::{
-    CampaignKind, CampaignState, CheckResult, EventKind, Fit, Lead, RouteKind, Status,
+    CampaignKind, CampaignState, CheckResult, Company, EventKind, Fit, Lead, LeadView, Person,
+    RouteKind, Status,
 };
-use crate::service::Blocked;
+use crate::rules::usd;
+use crate::service::{self, Blocked};
 use crate::store::{Store, contacts, leads, lookups, profiles};
 
 const CELL_LIMIT: usize = 32_767;
@@ -120,7 +123,7 @@ fn event_word(kind: EventKind) -> &'static str {
         EventKind::Fit => "Fit",
         EventKind::OptOut => "Opted out",
         EventKind::OptOutCorrected => "Opt-out corrected",
-        EventKind::Bet => "Bet",
+        EventKind::Bet => "Campaign",
         EventKind::Budget => "Budget",
         EventKind::Note => "Note",
     }
@@ -136,25 +139,9 @@ fn campaign_state_word(state: CampaignState) -> &'static str {
 
 fn campaign_kind_word(kind: CampaignKind) -> &'static str {
     match kind {
-        CampaignKind::Bet => "Bet",
+        CampaignKind::Bet => "Campaign",
         CampaignKind::Release => "Release",
     }
-}
-
-fn amount(micro: i64) -> String {
-    let sign = if micro < 0 { "-" } else { "" };
-    let value = micro.unsigned_abs();
-    let whole = value / 1_000_000;
-    let frac = value % 1_000_000;
-    if frac.is_multiple_of(10_000) {
-        format!("{sign}{whole}.{:02}", frac / 10_000)
-    } else {
-        format!("{sign}{whole}.{frac:06}")
-    }
-}
-
-fn usd(micro: i64) -> String {
-    format!("${}", amount(micro))
 }
 
 fn deal_value(minor: i64, currency: &str) -> String {
@@ -173,7 +160,148 @@ fn deal_value(minor: i64, currency: &str) -> String {
     format!("{currency} {amount}")
 }
 
-pub fn workbook(s: &Store, profile: i64) -> Result<Vec<u8>> {
+pub fn workbook(s: &mut Store, profile: i64, scope: Scope) -> Result<Vec<u8>> {
+    match scope {
+        Scope::All => everything(s, profile),
+        Scope::Today => today(s, profile),
+        Scope::Pipeline => pipeline(s, profile),
+    }
+}
+
+fn one_sheet(name: &str, headers: &[&str], rows: &[Vec<String>]) -> Result<Vec<u8>> {
+    let mut workbook = Workbook::new();
+    write_sheet(&mut workbook, name, headers, rows)?;
+    workbook.save_to_buffer().map_err(failed)
+}
+
+/// The leads that are on the do-not-contact list, whose addresses are left out.
+fn blocked_leads(s: &Store, profile: i64, views: &[LeadView]) -> Result<HashSet<i64>> {
+    let conn = s.read();
+    let blocked = Blocked::load(conn)?;
+    let people: HashMap<i64, Person> = contacts::people(conn, profile)?
+        .into_iter()
+        .map(|person| (person.id, person))
+        .collect();
+    let companies: HashMap<i64, Company> = contacts::companies(conn, profile)?
+        .into_iter()
+        .map(|company| (company.id, company))
+        .collect();
+    let mut ids = HashSet::new();
+    for view in views {
+        if let Some(person) = people.get(&view.person_id) {
+            let company = person.company_id.and_then(|id| companies.get(&id));
+            if blocked.person(person, &view.routes, company)? {
+                ids.insert(view.lead_id);
+            }
+        }
+    }
+    Ok(ids)
+}
+
+fn today(s: &mut Store, profile: i64) -> Result<Vec<u8>> {
+    let view = service::today(s, profile, crate::today())?;
+    let mut rows = Vec::new();
+    for (kind, leads) in [
+        ("Reply", view.replies),
+        ("Follow-up", view.followups),
+        ("First message", view.first_messages),
+    ] {
+        let blocked = blocked_leads(s, profile, &leads)?;
+        for lead in leads {
+            let (email, message) = if blocked.contains(&lead.lead_id) {
+                (None, None)
+            } else {
+                (lead.email, lead.message)
+            };
+            let (body, footer) = message
+                .map(|message| (message.body, message.footer.join("\n")))
+                .unwrap_or_default();
+            rows.push(vec![
+                lead.name,
+                lead.role,
+                lead.company,
+                lead.country,
+                email.unwrap_or_default(),
+                kind.into(),
+                lead.line,
+                lead.why_person,
+                lead.guess,
+                body,
+                footer,
+                lead.bet,
+            ]);
+        }
+    }
+    let headers = [
+        "Name",
+        "Role",
+        "Company",
+        "Country",
+        "Email",
+        "Kind",
+        "Why now",
+        "Why this person",
+        "Our guess",
+        "Message",
+        "Lines to add",
+        "Campaign",
+    ];
+    one_sheet("Today", &headers, &rows)
+}
+
+fn pipeline(s: &mut Store, profile: i64) -> Result<Vec<u8>> {
+    let mut leads = service::lead_list(s, profile, None, None, crate::today())?;
+    // The board leaves them out too.
+    leads.retain(|lead| lead.fit != Fit::No);
+    let blocked = blocked_leads(s, profile, &leads)?;
+    let mut rows = Vec::with_capacity(leads.len());
+    for lead in leads {
+        // The usable address comes first in a lead view.
+        let route = lead
+            .routes
+            .iter()
+            .find(|route| route.kind == RouteKind::Email)
+            .filter(|_| !blocked.contains(&lead.lead_id));
+        let message = lead
+            .message
+            .filter(|_| !blocked.contains(&lead.lead_id))
+            .map(|message| message.body)
+            .unwrap_or_default();
+        rows.push(vec![
+            lead.name,
+            lead.role,
+            lead.company,
+            lead.country,
+            route.map(|route| route.value.clone()).unwrap_or_default(),
+            route
+                .map(|route| check_word(route.result).to_string())
+                .unwrap_or_default(),
+            status_word(lead.status).into(),
+            lead.missing.unwrap_or(lead.next_step),
+            fit_word(lead.fit).into(),
+            lead.fit_reason,
+            message,
+            lead.bet,
+        ]);
+    }
+    let headers = [
+        "Name",
+        "Role",
+        "Company",
+        "Country",
+        "Email",
+        "Email check",
+        "Status",
+        "Next step or what is missing",
+        "Fit",
+        "Fit reason",
+        "Message",
+        "Campaign",
+    ];
+    one_sheet("Pipeline", &headers, &rows)
+}
+
+fn everything(s: &Store, profile: i64) -> Result<Vec<u8>> {
     let conn = s.read();
     if profiles::profile(conn, profile)?.is_none() {
         return Err(Error::new(
@@ -229,7 +357,7 @@ pub fn workbook(s: &Store, profile: i64) -> Result<Vec<u8>> {
         "Our guess",
         "Status",
         "Deal",
-        "Bets",
+        "Campaigns",
         "Do not contact",
         "Source",
         "Source link",
@@ -298,7 +426,7 @@ pub fn workbook(s: &Store, profile: i64) -> Result<Vec<u8>> {
             lead.map(|l| l.why_person.clone()).unwrap_or_default(),
             lead.map(|l| l.guess.clone()).unwrap_or_default(),
             lead.map(|l| status_word(l.status).to_string())
-                .unwrap_or_else(|| "No bet".into()),
+                .unwrap_or_else(|| "No campaign".into()),
             deal,
             bets_by_person
                 .get(&person.id)
@@ -330,7 +458,7 @@ pub fn workbook(s: &Store, profile: i64) -> Result<Vec<u8>> {
     let history_headers = [
         "Time",
         "Person",
-        "Bet",
+        "Campaign",
         "What happened",
         "Details",
         "Undone",
@@ -388,7 +516,7 @@ pub fn workbook(s: &Store, profile: i64) -> Result<Vec<u8>> {
         let (approved, left) = match budget {
             Some(budget) => (
                 usd(budget.limit_micro),
-                usd(budget.limit_micro - charged - reserved),
+                usd((budget.limit_micro - charged - reserved).max(0)),
             ),
             None => (String::new(), String::new()),
         };
@@ -414,7 +542,7 @@ pub fn workbook(s: &Store, profile: i64) -> Result<Vec<u8>> {
     let mut workbook = Workbook::new();
     write_sheet(&mut workbook, "Contacts", &contact_headers, &contact_rows)?;
     write_sheet(&mut workbook, "History", &history_headers, &history_rows)?;
-    write_sheet(&mut workbook, "Bets", &bet_headers, &bet_rows)?;
+    write_sheet(&mut workbook, "Campaigns", &bet_headers, &bet_rows)?;
     workbook.save_to_buffer().map_err(failed)
 }
 
@@ -632,7 +760,7 @@ mod tests {
                 Ok(profile)
             })
             .unwrap();
-        let bytes = workbook(&s, profile).unwrap();
+        let bytes = workbook(&mut s, profile, Scope::All).unwrap();
         let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
         let mut workbook_xml = String::new();
         let mut all_xml = String::new();
@@ -655,7 +783,7 @@ mod tests {
             }
             all_xml.push_str(&text);
         }
-        for sheet in ["Contacts", "History", "Bets"] {
+        for sheet in ["Contacts", "History", "Campaigns"] {
             assert!(
                 workbook_xml.contains(&format!("name=\"{sheet}\"")),
                 "{sheet}"

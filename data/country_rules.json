@@ -10,7 +10,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found your details here: {source}.",
+      "I found your details on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://www.cnil.fr/fr/la-prospection-commerciale-par-courrier-electronique-sms-mms-et-automate-dappel",
@@ -27,7 +27,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found this address here: {source}.",
+      "I found this address on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://www.cnil.fr/fr/la-prospection-commerciale-par-courrier-electronique-sms-mms-et-automate-dappel",
@@ -46,7 +46,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found your details here: {source}.",
+      "I found your details on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://www.irishstatutebook.ie/eli/2011/si/336/made/en/print",
@@ -64,7 +64,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found this address here: {source}.",
+      "I found this address on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://www.irishstatutebook.ie/eli/2011/si/336/made/en/print",
@@ -78,7 +78,7 @@
     "conditions": [],
     "lines": [
       "{postal_address}",
-      "I found your details here: {source}.",
+      "I found your details on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/marknadsforingslag-2008486_sfs-2008-486/",
@@ -96,7 +96,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found this address here: {source}.",
+      "I found this address on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/marknadsforingslag-2008486_sfs-2008-486/",
@@ -114,7 +114,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found your details here: {source}.",
+      "I found your details on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://www.tietosuoja.fi/en/information-and-instructions/direct-marketing/",
@@ -131,7 +131,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found this address here: {source}.",
+      "I found this address on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://www.tietosuoja.fi/en/information-and-instructions/direct-marketing/",
@@ -147,7 +147,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found your details here: {source}.",
+      "I found your details on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://www.gesetze-im-internet.de/englisch_uwg/englisch_uwg.html",
@@ -163,7 +163,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found this address here: {source}.",
+      "I found this address on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://www.gesetze-im-internet.de/englisch_uwg/englisch_uwg.html",
@@ -179,7 +179,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found your details here: {source}.",
+      "I found your details on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://repository.officiele-overheidspublicaties.nl/bwb/BWBR0009950/2026-08-15_0/xml/BWBR0009950_2026-08-15_0.xml",
@@ -195,7 +195,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found this address here: {source}.",
+      "I found this address on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://repository.officiele-overheidspublicaties.nl/bwb/BWBR0009950/2026-08-15_0/xml/BWBR0009950_2026-08-15_0.xml",
@@ -211,7 +211,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found your details here: {source}.",
+      "I found your details on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://forbrugerombudsmanden.dk/media/1czlccaz/spamvejledningen-2026.pdf",
@@ -227,7 +227,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found this address here: {source}.",
+      "I found this address on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://forbrugerombudsmanden.dk/media/1czlccaz/spamvejledningen-2026.pdf",
@@ -243,7 +243,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found your details here: {source}.",
+      "I found your details on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://www.forbrukertilsynet.no/lov-og-rett/veiledninger-og-retningslinjer/forbrukertilsynets-veiledning-markedsforing-via-e-post-sms-o-l",
@@ -260,7 +260,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found this address here: {source}.",
+      "I found this address on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://www.forbrukertilsynet.no/lov-og-rett/veiledninger-og-retningslinjer/forbrukertilsynets-veiledning-markedsforing-via-e-post-sms-o-l",
@@ -278,7 +278,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found your details here: {source}.",
+      "I found your details on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://www.legislation.gov.uk/uksi/2003/2426/regulation/22",
@@ -296,7 +296,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found this address here: {source}.",
+      "I found this address on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://www.legislation.gov.uk/uksi/2003/2426/regulation/22",
@@ -346,7 +346,7 @@
     "conditions": [],
     "lines": [
       "{postal_address}",
-      "I found your details here: {source}.",
+      "I found your details on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://www.meity.gov.in/static/uploads/2024/06/2bf1f0e9f04e6fb4f8fef35e82c42aa5.pdf",
@@ -360,7 +360,7 @@
     "conditions": [],
     "lines": [
       "{postal_address}",
-      "I found this address here: {source}.",
+      "I found this address on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://www.meity.gov.in/static/uploads/2024/06/2bf1f0e9f04e6fb4f8fef35e82c42aa5.pdf",
@@ -376,7 +376,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found your details here: {source}.",
+      "I found your details on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://www.boe.es/buscar/act.php?id=BOE-A-2002-13758",
@@ -392,7 +392,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found this address here: {source}.",
+      "I found this address on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://www.boe.es/buscar/act.php?id=BOE-A-2002-13758",
@@ -408,7 +408,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found your details here: {source}.",
+      "I found your details on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://www.garanteprivacy.it/home/docweb/-/docweb-display/docweb/2542348",
@@ -424,7 +424,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found this address here: {source}.",
+      "I found this address on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://www.garanteprivacy.it/home/docweb/-/docweb-display/docweb/2542348",
@@ -438,7 +438,7 @@
     "conditions": [],
     "lines": [
       "{postal_address}",
-      "I found your details here: {source}.",
+      "I found your details on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://legilux.public.lu/eli/etat/leg/loi/2005/05/30/n4",
@@ -456,7 +456,7 @@
     ],
     "lines": [
       "{postal_address}",
-      "I found this address here: {source}.",
+      "I found this address on {source}.",
       "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
     ],
     "source_url": "https://legilux.public.lu/eli/etat/leg/loi/2005/05/30/n4",

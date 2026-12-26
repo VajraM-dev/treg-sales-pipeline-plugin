@@ -4,6 +4,7 @@ pub mod contacts;
 pub mod leads;
 pub mod lookups;
 pub mod messages;
+pub mod plans;
 pub mod profiles;
 pub mod requests;
 pub mod suppression;
@@ -17,8 +18,10 @@ use serde::de::DeserializeOwned;
 
 use crate::{Error, Kind, Result};
 
+/// The newest schema. An older database gets there with the `migrate_` files.
 const SCHEMA: &str = include_str!("schema.sql");
-pub const VERSION: i64 = 1;
+const MIGRATE_2: &str = include_str!("migrate_2.sql");
+pub const VERSION: i64 = 2;
 
 pub struct Store {
     conn: Connection,
@@ -109,37 +112,24 @@ impl Store {
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
 
-        if has_content && old_version < VERSION {
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("pipeline.db");
-            let backup = path.with_file_name(format!("{name}.backup-{old_version}"));
-            let temp = path.with_file_name(format!("{name}.backup-{old_version}.tmp"));
-            if temp.exists() {
-                std::fs::remove_file(&temp)?;
-            }
-            let temp_text = temp
-                .to_str()
-                .ok_or_else(|| storage("The backup path could not be used."))?;
-            conn.execute("VACUUM INTO ?1", [temp_text])?;
-            if backup.exists() {
-                std::fs::remove_file(&backup)?;
-            }
-            std::fs::rename(&temp, &backup)?;
-        }
-
         if old_version < VERSION {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if old_version == 0 {
-                let has_meta: i64 = tx.query_row(
-                    "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='meta'",
-                    [],
-                    |r| r.get(0),
-                )?;
-                if has_meta == 0 {
-                    tx.execute_batch(SCHEMA)?;
-                }
+            // Another process may have created or migrated it since the version was read.
+            let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            if has_content && version < VERSION {
+                back_up(path, version)?;
+            }
+            let has_meta: i64 = tx.query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='meta'",
+                [],
+                |r| r.get(0),
+            )?;
+            if has_meta == 0 {
+                tx.execute_batch(SCHEMA)?;
+            } else if version < 2 {
+                tx.execute_batch(MIGRATE_2)?;
+            }
+            if version == 0 {
                 seed(&tx)?;
             }
             tx.pragma_update(None, "user_version", VERSION)?;
@@ -191,6 +181,29 @@ impl Store {
             Some(parent.to_path_buf())
         }
     }
+}
+
+/// Copies the database next to itself. Uses its own connection, because the caller holds the write
+/// lock, which keeps other processes from changing the data or this copy.
+fn back_up(path: &Path, version: i64) -> Result<()> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("pipeline.db");
+    let backup = path.with_file_name(format!("{name}.backup-{version}"));
+    let temp = path.with_file_name(format!("{name}.backup-{version}.tmp"));
+    if temp.exists() {
+        std::fs::remove_file(&temp)?;
+    }
+    let temp_text = temp
+        .to_str()
+        .ok_or_else(|| storage("The backup path could not be used."))?;
+    Connection::open(path)?.execute("VACUUM INTO ?1", [temp_text])?;
+    if backup.exists() {
+        std::fs::remove_file(&backup)?;
+    }
+    std::fs::rename(&temp, &backup)?;
+    Ok(())
 }
 
 fn create_private_dir(path: &Path) -> Result<()> {

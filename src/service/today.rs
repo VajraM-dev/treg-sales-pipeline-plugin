@@ -10,7 +10,7 @@ use crate::store::{
 };
 
 use super::{
-    Blocked, display_next_step, is_active, profile_or_err, record_event_at, save_lead,
+    Blocked, LeadData, display_next_step, is_active, profile_or_err, record_event_at, save_lead,
     shown_missing, timestamp_for_date, view_lead_for,
 };
 
@@ -93,26 +93,28 @@ pub fn today(s: &mut Store, profile: i64, today: Date) -> Result<TodayView> {
             .then_with(|| b.3.cmp(&a.3))
             .then_with(|| a.0.id.cmp(&b.0.id))
     });
-    let limit = profile_row.weekly_target.div_ceil(5) as usize;
-    ready_scored.truncate(limit);
-    let blocked = Blocked::load(conn)?;
+    let data = LeadData::load(conn, profile)?;
     let mut reply_views = Vec::new();
     for lead in &replies {
-        reply_views.push(view_lead_for(conn, lead, today, &blocked)?);
+        reply_views.push(view_lead_for(conn, lead, today, &data)?);
     }
     let mut followup_views = Vec::new();
     for lead in &followups {
-        followup_views.push(view_lead_for(conn, lead, today, &blocked)?);
+        followup_views.push(view_lead_for(conn, lead, today, &data)?);
     }
     let mut first_views = Vec::new();
     for (lead, _, _, _) in &ready_scored {
-        first_views.push(view_lead_for(conn, lead, today, &blocked)?);
+        first_views.push(view_lead_for(conn, lead, today, &data)?);
     }
     Ok(TodayView {
         date: today,
         replies: reply_views,
         followups: followup_views,
         first_messages: first_views,
+        suggested_today: profile_row
+            .weekly_target
+            .div_ceil(5)
+            .saturating_sub(messages::first_sent_on(conn, profile, today)?),
     })
 }
 
@@ -288,7 +290,7 @@ mod tests {
         let error = service::undo(&mut s, profile).unwrap_err();
         assert_eq!(
             error.message,
-            "The last change was adding or changing a bet, and it cannot be undone."
+            "The last change was adding or changing a campaign, and it cannot be undone."
         );
         let lead_row = crate::store::leads::lead(s.read(), lead).unwrap().unwrap();
         assert_eq!(lead_row.status, Status::Closed);

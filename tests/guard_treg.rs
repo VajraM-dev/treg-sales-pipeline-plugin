@@ -208,7 +208,7 @@ fn a_bet_that_is_not_running_makes_no_call() {
             let error = run(&mut s, &Priced(&fake), "emails", bet).unwrap_err();
             assert_eq!(
                 (error.code, error.message.as_str()),
-                ("usage", "Start the bet first."),
+                ("usage", "Start the campaign first."),
                 "{state:?}, budget: {budget}"
             );
             assert_eq!(fake.log(), Vec::<Value>::new());

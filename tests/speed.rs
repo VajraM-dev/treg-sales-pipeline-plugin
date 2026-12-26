@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use rusqlite::params;
-use sales_pipeline::model::{ContactFilter, Status};
+use sales_pipeline::model::{ContactFilter, NewPlan, Status};
 use sales_pipeline::{service, store::suppression};
 
 const PEOPLE: i64 = 5_000;
@@ -89,10 +89,20 @@ fn every_page_answers_quickly_with_5000_contacts() {
         assert_eq!(service::state(&mut s, a, TODAY).unwrap().week.sent, 5_000);
     });
     time("today", &mut || {
+        let view = service::today(&mut s, a, TODAY).unwrap();
         assert_eq!(
-            service::today(&mut s, a, TODAY).unwrap().followups.len(),
-            100
+            (view.followups.len(), view.first_messages.len()),
+            (100, 1_000)
         );
+    });
+    let new = NewPlan {
+        campaigns: vec![bet],
+        suggested_usd: "10".into(),
+    };
+    service::create_plan(&mut s, a, new).unwrap();
+    time("plan", &mut || {
+        let view = service::plan(&mut s, a).unwrap().unwrap();
+        assert_eq!(view.campaigns[0].ready, 5_000);
     });
     for (name, took) in &times {
         println!("{name}: {:.3} s", took.as_secs_f64());

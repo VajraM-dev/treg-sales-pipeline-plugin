@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::Result;
-use crate::model::{CheckResult, Company, Person, Route, RouteKind, Signal, SuppressionKind};
+use crate::model::{
+    CampaignCompany, CheckResult, Company, Person, Route, RouteKind, Signal, SuppressionKind,
+};
 use crate::store::suppression;
 
 const COMPANY_COLUMNS: &str = "id, profile_id, name, domain, industry, size, city, country";
@@ -182,6 +184,79 @@ pub fn campaign_companies(conn: &Connection, campaign_id: i64) -> Result<Vec<Com
          WHERE l.campaign_id = ?1 ORDER BY c.id",
     )?;
     let rows = stmt.query_map([campaign_id], read_company)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+const CAMPAIGN_COMPANY: &str =
+    "SELECT c.id, c.name, c.domain, c.industry, c.size, c.city, c.country,
+     l.fit = 'yes', l.fit_reason,
+     (SELECT count(*) FROM people p JOIN leads d ON d.person_id = p.id
+      WHERE p.company_id = c.id AND d.campaign_id = l.campaign_id)
+     FROM companies c JOIN campaign_companies l ON l.company_id = c.id WHERE l.campaign_id = ?1";
+
+fn read_campaign_company(row: &Row) -> rusqlite::Result<CampaignCompany> {
+    Ok(CampaignCompany {
+        company_id: row.get(0)?,
+        name: row.get(1)?,
+        domain: row.get(2)?,
+        industry: row.get(3)?,
+        size: row.get(4)?,
+        city: row.get(5)?,
+        country: row.get(6)?,
+        fit: row.get(7)?,
+        fit_reason: row.get(8)?,
+        people: row.get(9)?,
+    })
+}
+
+/// The companies of a campaign, with whether they fit it.
+pub fn checked_companies(conn: &Connection, campaign_id: i64) -> Result<Vec<CampaignCompany>> {
+    let mut stmt = conn.prepare(&format!("{CAMPAIGN_COMPANY} ORDER BY c.id"))?;
+    let rows = stmt.query_map([campaign_id], read_campaign_company)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn checked_company(
+    conn: &Connection,
+    campaign_id: i64,
+    company_id: i64,
+) -> Result<Option<CampaignCompany>> {
+    Ok(conn
+        .query_row(
+            &format!("{CAMPAIGN_COMPANY} AND c.id = ?2"),
+            [campaign_id, company_id],
+            read_campaign_company,
+        )
+        .optional()?)
+}
+
+pub fn set_company_fit(
+    tx: &Transaction,
+    campaign_id: i64,
+    company_id: i64,
+    yes: bool,
+    reason: &str,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE campaign_companies SET fit = ?1, fit_reason = ?2
+         WHERE campaign_id = ?3 AND company_id = ?4",
+        params![
+            if yes { "yes" } else { "no" },
+            reason,
+            campaign_id,
+            company_id
+        ],
+    )?;
+    Ok(())
+}
+
+/// Whether each checked company fits this campaign.
+pub fn company_fits(conn: &Connection, campaign_id: i64) -> Result<HashMap<i64, bool>> {
+    let mut stmt = conn.prepare(
+        "SELECT company_id, fit = 'yes' FROM campaign_companies
+         WHERE campaign_id = ?1 AND fit IS NOT NULL",
+    )?;
+    let rows = stmt.query_map([campaign_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 

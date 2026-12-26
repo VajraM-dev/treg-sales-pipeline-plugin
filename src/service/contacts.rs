@@ -440,7 +440,7 @@ pub fn use_in_bet(
         let campaign = super::campaign_or_err(tx, campaign_id)?;
         if campaign.profile_id != person.profile_id {
             return Err(usage(
-                "The person and the bet belong to different profiles.",
+                "The person and the campaign belong to different profiles.",
             ));
         }
         let routes = contact_store::routes(tx, person.id)?;
@@ -484,7 +484,7 @@ pub fn use_in_bet(
                     Some(person.id),
                     Some(id),
                     EventKind::Found,
-                    "Added to a bet.",
+                    "Added to a campaign.",
                     None,
                 )?;
                 lead_store::lead(tx, id)?.ok_or_else(|| not_found("lead"))?
@@ -627,13 +627,16 @@ pub fn delete_person_report(s: &mut Store, person_id: i64) -> Result<DeleteRepor
             let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        for (id, request, result) in lookups {
-            let combined = format!("{}\n{}", request, result.unwrap_or_default()).to_lowercase();
-            let names_them = needles.iter().any(|needle| {
+        let names_them = |text: &str| {
+            let text = text.to_lowercase();
+            needles.iter().any(|needle| {
                 let needle = needle.trim().to_lowercase();
-                !needle.is_empty() && combined.contains(&needle)
-            });
-            if names_them {
+                !needle.is_empty() && text.contains(&needle)
+            })
+        };
+        crate::store::plans::forget(tx, names_them)?;
+        for (id, request, result) in lookups {
+            if names_them(&format!("{}\n{}", request, result.unwrap_or_default())) {
                 tx.execute(
                     "UPDATE lookups SET request_json = '{}', result_json = NULL WHERE id = ?1",
                     [id],

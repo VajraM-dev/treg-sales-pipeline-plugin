@@ -19,7 +19,9 @@ CREATE TABLE companies(id INTEGER PRIMARY KEY, profile_id INTEGER NOT NULL REFER
   name TEXT NOT NULL, domain TEXT, industry TEXT NOT NULL DEFAULT '', size TEXT NOT NULL DEFAULT '',
   city TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT '', UNIQUE(profile_id,domain)) STRICT;
 CREATE TABLE campaign_companies(campaign_id INTEGER NOT NULL REFERENCES campaigns(id),
-  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE, PRIMARY KEY(campaign_id,company_id)) STRICT;
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  fit TEXT CHECK(fit IN ('yes','no')), fit_reason TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(campaign_id,company_id)) STRICT;
 CREATE TABLE signals(id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
   fact TEXT NOT NULL, label TEXT NOT NULL, url TEXT NOT NULL, dated_on TEXT NOT NULL, checked_on TEXT NOT NULL,
   UNIQUE(company_id,url,fact)) STRICT;
@@ -61,6 +63,17 @@ CREATE TABLE requests(id INTEGER PRIMARY KEY, profile_id INTEGER NOT NULL REFERE
   text TEXT NOT NULL DEFAULT '' CHECK(length(text) <= 300),
   state TEXT NOT NULL CHECK(state IN ('waiting','working','done','failed')), result TEXT,
   created_at TEXT NOT NULL, claimed_at TEXT, finished_at TEXT) STRICT;
+CREATE TABLE plans(id INTEGER PRIMARY KEY, profile_id INTEGER NOT NULL REFERENCES profiles(id),
+  state TEXT NOT NULL CHECK(state IN ('draft','approved','finished','stopped')),
+  suggested_micro INTEGER NOT NULL CHECK(suggested_micro > 0), limit_micro INTEGER,
+  steps TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
+  approved_via TEXT, approved_at TEXT, ended_at TEXT) STRICT;
+CREATE UNIQUE INDEX one_open_plan ON plans(profile_id) WHERE state IN ('draft','approved');
+CREATE TABLE plan_campaigns(plan_id INTEGER NOT NULL REFERENCES plans(id),
+  campaign_id INTEGER NOT NULL REFERENCES campaigns(id), spent_before_micro INTEGER NOT NULL DEFAULT 0,
+  allocated_micro INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(plan_id,campaign_id)) STRICT;
+CREATE TABLE plan_log(id INTEGER PRIMARY KEY, plan_id INTEGER NOT NULL REFERENCES plans(id),
+  campaign_id INTEGER REFERENCES campaigns(id), text TEXT NOT NULL, at TEXT NOT NULL) STRICT;
 CREATE INDEX people_company ON people(company_id);
 CREATE INDEX routes_email ON routes(lower(value)) WHERE kind = 'email';
 CREATE INDEX leads_person ON leads(person_id);

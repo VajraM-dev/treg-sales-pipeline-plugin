@@ -1,5 +1,6 @@
 //! Reads and writes budgets and lookups.
 
+use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::Result;
@@ -198,6 +199,26 @@ pub fn reserved_micro(conn: &Connection, campaign_id: i64) -> Result<i64> {
         [campaign_id],
         |r| r.get(0),
     )?)
+}
+
+/// What is reserved for lookups that were first made at or after `since`.
+pub fn reserved_since(conn: &Connection, campaign_id: i64, since: Timestamp) -> Result<i64> {
+    let mut stmt = conn.prepare(
+        "SELECT at, cap_micro FROM lookups
+         WHERE campaign_id = ?1 AND recipe != 'import' AND state IN ('pending', 'held')",
+    )?;
+    // Compared here, because the saved text has as many decimals as the time needed.
+    let rows = stmt.query_map([campaign_id], |r| {
+        Ok((r.get::<_, Timestamp>(0)?, r.get::<_, i64>(1)?))
+    })?;
+    let mut sum = 0i64;
+    for row in rows {
+        let (at, cap) = row?;
+        if at >= since {
+            sum = sum.saturating_add(cap);
+        }
+    }
+    Ok(sum)
 }
 
 #[cfg(test)]

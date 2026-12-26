@@ -23,7 +23,7 @@ pub fn request_add(s: &mut Store, profile: i64, new: NewRequest) -> Result<i64> 
         if let Some(campaign_id) = new.campaign_id {
             let campaign = campaign_or_err(tx, campaign_id)?;
             if campaign.profile_id != profile {
-                return Err(usage("The bet belongs to another profile."));
+                return Err(usage("The campaign belongs to another profile."));
             }
         }
         request_store::insert_request(

@@ -18,9 +18,10 @@ use super::output::{Output, clean, table};
 use crate::error::{Error, Kind, Result};
 use crate::model::{
     BudgetView, Campaign, CampaignState, ContactFilter, Detail, Fit, MessageView, NewBet,
-    NewContact, NewProfile, NewRequest, NewRoute, Profile, ProfileKind, ReplyKind, RequestAction,
-    RequestView, RouteKind, Status,
+    NewContact, NewPlan, NewProfile, NewRequest, NewRoute, PlanState, PlanView, Profile,
+    ProfileKind, ReplyKind, RequestAction, RequestView, RouteKind, Scope, Status, StepState,
 };
+use crate::rules::usd;
 use crate::store::{self, Store};
 use crate::treg::Treg;
 use crate::{demo, export, import, recipes, service, treg, web};
@@ -70,8 +71,18 @@ pub enum Command {
         command: Option<ProfileCommand>,
     },
     #[command(
-        about = "Create, show, list or change bets",
-        after_help = "Example:\n  pipeline bet list"
+        about = "Show, create, approve or run the plan for your campaigns",
+        after_help = "Example:\n  pipeline plan show"
+    )]
+    Plan {
+        #[command(subcommand)]
+        command: Option<PlanCommand>,
+    },
+    #[command(
+        name = "campaign",
+        alias = "bet",
+        about = "Create, show, list or change campaigns",
+        after_help = "Example:\n  pipeline campaign list"
     )]
     Bet {
         #[command(subcommand)]
@@ -103,7 +114,7 @@ pub enum Command {
     },
     #[command(
         about = "Estimate or run a research recipe",
-        after_help = "Example:\n  pipeline research estimate find_people --bet 1 --rows 5"
+        after_help = "Example:\n  pipeline research estimate find_people --campaign 1 --rows 5"
     )]
     Research {
         #[command(subcommand)]
@@ -156,6 +167,9 @@ pub enum Command {
         out: Option<PathBuf>,
         /// Where to write the workbook.
         path: Option<PathBuf>,
+        /// Only one page: today or pipeline.
+        #[arg(long)]
+        only: Option<Scope>,
     },
     #[command(
         about = "Reverse the last change",
@@ -291,44 +305,82 @@ impl NewProfileArgs {
 #[derive(Subcommand)]
 pub enum BetCommand {
     #[command(
-        about = "List bets and opportunities",
-        after_help = "Example:\n  pipeline bet list"
+        about = "List campaigns and opportunities",
+        after_help = "Example:\n  pipeline campaign list"
     )]
     List,
-    #[command(about = "Show one bet", after_help = "Example:\n  pipeline bet show 1")]
-    Show { bet: String },
     #[command(
-        about = "Create a suggested bet",
-        after_help = "Example:\n  pipeline bet create --title \"Orders\" --buyer \"Head of operations\" --country Ireland"
+        about = "Show one campaign",
+        after_help = "Example:\n  pipeline campaign show 1"
+    )]
+    Show {
+        #[arg(value_name = "CAMPAIGN")]
+        bet: String,
+    },
+    #[command(
+        about = "Create a suggested campaign",
+        after_help = "Example:\n  pipeline campaign create --title \"Orders\" --buyer \"Head of operations\" --country Ireland"
     )]
     Create(BetArgs),
     #[command(
-        about = "Change a bet's details",
-        after_help = "Example:\n  pipeline bet update 1 --buyer \"Head of finance\""
+        about = "Change a campaign's details",
+        after_help = "Example:\n  pipeline campaign update 1 --buyer \"Head of finance\""
     )]
     Update {
+        #[arg(value_name = "CAMPAIGN")]
         bet: String,
         #[command(flatten)]
         new: BetArgs,
     },
     #[command(
-        about = "Start a bet with an approved budget",
-        after_help = "Example:\n  pipeline bet start 1"
+        about = "Start a campaign with an approved budget",
+        after_help = "Example:\n  pipeline campaign start 1"
     )]
-    Start { bet: String },
+    Start {
+        #[arg(value_name = "CAMPAIGN")]
+        bet: String,
+    },
     #[command(
-        about = "Stop a running bet",
-        after_help = "Example:\n  pipeline bet stop 1"
+        about = "Stop a running campaign",
+        after_help = "Example:\n  pipeline campaign stop 1"
     )]
-    Stop { bet: String },
+    Stop {
+        #[arg(value_name = "CAMPAIGN")]
+        bet: String,
+    },
     #[command(
-        about = "Set a bet's state",
-        after_help = "Example:\n  pipeline bet state 1 running"
+        about = "Set a campaign's state",
+        after_help = "Example:\n  pipeline campaign state 1 running"
     )]
-    State { bet: String, state: CampaignState },
+    State {
+        #[arg(value_name = "CAMPAIGN")]
+        bet: String,
+        state: CampaignState,
+    },
+    #[command(
+        about = "List a campaign's companies, and whether they fit",
+        after_help = "Example:\n  pipeline campaign companies 1"
+    )]
+    Companies { campaign: String },
+    #[command(
+        about = "Record whether a company fits a campaign",
+        after_help = "Example:\n  pipeline campaign check 1 12 no --reason \"Sells only to consumers\""
+    )]
+    Check {
+        campaign: String,
+        /// The company number, from: pipeline campaign companies.
+        company: i64,
+        #[arg(value_parser = ["yes", "no"])]
+        fit: String,
+        #[arg(long, conflicts_with = "reason_file")]
+        reason: Option<String>,
+        /// Read the reason from this path, or - for standard input.
+        #[arg(long = "reason-file", value_name = "PATH")]
+        reason_file: Option<String>,
+    },
     #[command(
         about = "Add an opportunity",
-        after_help = "Example:\n  pipeline bet opportunity --text \"New depot\" --url https://sample.example/news --date 2027-01-12"
+        after_help = "Example:\n  pipeline campaign opportunity --text \"New depot\" --url https://sample.example/news --date 2027-01-12"
     )]
     Opportunity {
         #[arg(long)]
@@ -340,6 +392,91 @@ pub enum BetCommand {
         #[arg(long)]
         date: String,
     },
+}
+
+#[derive(Subcommand)]
+pub enum PlanCommand {
+    #[command(
+        about = "Show the plan, its steps and its money",
+        after_help = "Example:\n  pipeline plan show"
+    )]
+    Show,
+    #[command(
+        about = "Suggest a plan for a person to approve",
+        after_help = "Example:\n  pipeline plan create --campaign 1 --campaign 2 --budget 10"
+    )]
+    Create {
+        #[arg(
+            long = "campaign",
+            alias = "bet",
+            value_name = "CAMPAIGN",
+            required = true
+        )]
+        campaigns: Vec<String>,
+        /// The suggested budget in US dollars. Nothing is spent until a person approves.
+        #[arg(long, value_name = "USD")]
+        budget: String,
+    },
+    #[command(
+        about = "Approve the plan, or change its budget",
+        after_help = "Example:\n  pipeline plan approve 10"
+    )]
+    Approve { usd: String },
+    #[command(
+        about = "Wait until the plan is approved, stopped or replaced",
+        after_help = "Example:\n  pipeline plan wait --wait 1500"
+    )]
+    Wait {
+        /// Seconds to wait.
+        #[arg(long, default_value_t = 1500)]
+        wait: u64,
+    },
+    #[command(
+        about = "Set how much of the budget one campaign gets in total",
+        after_help = "Example:\n  pipeline plan allocate 1 4.00 --reason \"Six good leads so far\""
+    )]
+    Allocate {
+        campaign: String,
+        usd: String,
+        #[arg(long)]
+        reason: String,
+    },
+    #[command(
+        about = "Record how far a step is",
+        after_help = "Example:\n  pipeline plan step 1 done --note \"24 found\""
+    )]
+    Step {
+        number: u32,
+        /// One of: doing, done, skipped.
+        state: StepState,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    #[command(
+        about = "Add a line to what happened",
+        after_help = "Example:\n  pipeline plan note \"Most sites have no team page\" --campaign 1"
+    )]
+    Note {
+        text: String,
+        #[arg(long, alias = "bet")]
+        campaign: Option<String>,
+    },
+    #[command(
+        about = "Finish the plan with a summary",
+        after_help = "Example:\n  pipeline plan finish --file summary.txt"
+    )]
+    Finish {
+        #[arg(long)]
+        summary: Option<String>,
+        /// Read the summary from this path, or - for standard input.
+        #[arg(long)]
+        file: Option<String>,
+    },
+    #[command(
+        about = "Stop the plan and its campaigns",
+        after_help = "Example:\n  pipeline plan stop"
+    )]
+    Stop,
 }
 
 #[derive(Args, Default, Deserialize)]
@@ -473,10 +610,14 @@ pub enum ContactCommand {
     )]
     CorrectOptout { person: i64, reason: String },
     #[command(
-        about = "Use a contact in a bet",
+        about = "Use a contact in a campaign",
         after_help = "Example:\n  pipeline contact use 1 1"
     )]
-    Use { person: i64, bet: String },
+    Use {
+        person: i64,
+        #[arg(value_name = "CAMPAIGN")]
+        bet: String,
+    },
 }
 
 #[derive(Args)]
@@ -565,7 +706,7 @@ pub enum LeadCommand {
     List {
         #[arg(long)]
         status: Option<Status>,
-        #[arg(long)]
+        #[arg(long = "campaign", alias = "bet", value_name = "CAMPAIGN")]
         bet: Option<String>,
     },
     #[command(
@@ -679,11 +820,11 @@ pub enum MessageCommand {
 pub enum ResearchCommand {
     #[command(
         about = "Estimate a recipe's cost",
-        after_help = "Example:\n  pipeline research estimate find_people --bet 1 --rows 5"
+        after_help = "Example:\n  pipeline research estimate find_people --campaign 1 --rows 5"
     )]
     Estimate {
         recipe: String,
-        #[arg(long)]
+        #[arg(long = "campaign", alias = "bet", value_name = "CAMPAIGN")]
         bet: String,
         /// The most companies or people to look up in one run.
         #[arg(long, default_value_t = 10)]
@@ -691,11 +832,11 @@ pub enum ResearchCommand {
     },
     #[command(
         about = "Run a recipe within the budget",
-        after_help = "Example:\n  pipeline research run find_people --bet 1 --rows 5"
+        after_help = "Example:\n  pipeline research run find_people --campaign 1 --rows 5"
     )]
     Run {
         recipe: String,
-        #[arg(long)]
+        #[arg(long = "campaign", alias = "bet", value_name = "CAMPAIGN")]
         bet: String,
         /// The most companies or people to look up in one run.
         #[arg(long, default_value_t = 10)]
@@ -709,12 +850,19 @@ pub enum BudgetCommand {
         about = "Show budgets and spending",
         after_help = "Example:\n  pipeline budget show 1"
     )]
-    Show { bet: Option<String> },
+    Show {
+        #[arg(value_name = "CAMPAIGN")]
+        bet: Option<String>,
+    },
     #[command(
-        about = "Approve a budget for one bet",
+        about = "Approve a budget for one campaign",
         after_help = "Example:\n  pipeline budget approve 1 3.00"
     )]
-    Approve { bet: String, usd: String },
+    Approve {
+        #[arg(value_name = "CAMPAIGN")]
+        bet: String,
+        usd: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -734,13 +882,13 @@ pub enum RequestCommand {
     },
     #[command(
         about = "Add a request",
-        after_help = "Example:\n  pipeline request add write --person 1 --bet 1 --text \"Write a short note.\""
+        after_help = "Example:\n  pipeline request add write --person 1 --campaign 1 --text \"Write a short note.\""
     )]
     Add {
         action: RequestAction,
         #[arg(long)]
         person: Option<i64>,
-        #[arg(long)]
+        #[arg(long = "campaign", alias = "bet", value_name = "CAMPAIGN")]
         bet: Option<String>,
         #[arg(long)]
         text: Option<String>,
@@ -783,6 +931,7 @@ fn dispatch(command: Command) -> Result<Answer> {
         Command::Profile { command } => {
             cmd_profile(command.unwrap_or(ProfileCommand::Show { id: None }))
         }
+        Command::Plan { command } => cmd_plan(command.unwrap_or(PlanCommand::Show)),
         Command::Bet { command } => cmd_bet(command.unwrap_or(BetCommand::List)),
         Command::Contact { command } => match command {
             Some(command) => cmd_contact(command),
@@ -797,7 +946,7 @@ fn dispatch(command: Command) -> Result<Answer> {
         Command::Listen { wait } => cmd_listen(wait),
         Command::Request { command } => cmd_request(command),
         Command::Import { from, yes } => cmd_import(&from, yes),
-        Command::Export { out, path } => cmd_export(out.or(path)),
+        Command::Export { out, path, only } => cmd_export(out.or(path), only.unwrap_or(Scope::All)),
         Command::Undo => cmd_undo(),
         Command::Doctor => cmd_doctor(),
         Command::Update => cmd_update(),
@@ -837,7 +986,7 @@ fn resolve_campaign(s: &mut Store, bet: &str) -> Result<i64> {
             Error::new(
                 Kind::Failure,
                 "not_found",
-                format!("No bet named \"{bet}\" was found."),
+                format!("No campaign named \"{bet}\" was found."),
             )
         })
 }
@@ -1090,6 +1239,9 @@ fn cmd_today() -> Result<Answer> {
         ("First messages", &view.first_messages),
     ] {
         lines.push(format!("{title}: {}", leads.len()));
+        if title == "First messages" && leads.len() > view.suggested_today as usize {
+            lines.push(format!("Suggested today: {}", view.suggested_today));
+        }
         if !leads.is_empty() {
             let rows: Vec<Vec<String>> = leads
                 .iter()
@@ -1234,7 +1386,7 @@ fn render_bets(view: &crate::model::BetsView) -> String {
         })
         .collect();
     let mut text = table(
-        &["ID", "Bet", "State", "Contacted/Replied", "Left"],
+        &["ID", "Campaign", "State", "Contacted/Replied", "Left"],
         &rows,
         table_width(),
     );
@@ -1254,7 +1406,7 @@ fn cmd_bet(command: BetCommand) -> Result<Answer> {
             let profile = current_profile_id(&s)?;
             let view = service::bets(&mut s, profile)?;
             let text = render_bets(&view);
-            Answer::new(view, &["pipeline bet show ID"], text)
+            Answer::new(view, &["pipeline campaign show ID"], text)
         }
         BetCommand::Show { bet } => {
             let mut s = open_store()?;
@@ -1266,7 +1418,11 @@ fn cmd_bet(command: BetCommand) -> Result<Answer> {
                 .into_iter()
                 .find(|item| item.campaign_id == id)
                 .ok_or_else(|| {
-                    Error::new(Kind::Failure, "not_found", "That bet could not be found.")
+                    Error::new(
+                        Kind::Failure,
+                        "not_found",
+                        "That campaign could not be found.",
+                    )
                 })?;
             let text = format!(
                 "{} ({})\nState: {}\nBuyer: {}\nCountries: {}",
@@ -1276,7 +1432,7 @@ fn cmd_bet(command: BetCommand) -> Result<Answer> {
                 item.buyer,
                 item.countries.join(", ")
             );
-            Answer::new(item, &["pipeline bet list"], text)
+            Answer::new(item, &["pipeline campaign list"], text)
         }
         BetCommand::Create(args) => {
             let new = args.into_new()?;
@@ -1284,7 +1440,7 @@ fn cmd_bet(command: BetCommand) -> Result<Answer> {
             let profile = current_profile_id(&s)?;
             let view = service::create_bet(&mut s, profile, new)?;
             let text = format!(
-                "Created suggested bet {} ({}).",
+                "Created suggested campaign {} ({}).",
                 view.title, view.campaign_id
             );
             Answer::new(view, &["pipeline budget approve ID USD"], text)
@@ -1293,15 +1449,60 @@ fn cmd_bet(command: BetCommand) -> Result<Answer> {
             let mut s = open_store()?;
             let id = resolve_campaign(&mut s, &bet)?;
             let old = store::profiles::campaign(s.read(), id)?.ok_or_else(|| {
-                Error::new(Kind::Failure, "not_found", "That bet could not be found.")
+                Error::new(
+                    Kind::Failure,
+                    "not_found",
+                    "That campaign could not be found.",
+                )
             })?;
             let view = service::update_bet(&mut s, id, new.into_update(old)?)?;
             let text = format!("Updated {} ({}).", view.title, view.campaign_id);
-            Answer::new(view, &["pipeline bet show ID"], text)
+            Answer::new(view, &["pipeline campaign show ID"], text)
         }
         BetCommand::Start { bet } => set_bet(&bet, CampaignState::Running),
         BetCommand::Stop { bet } => set_bet(&bet, CampaignState::Stopped),
         BetCommand::State { bet, state } => set_bet(&bet, state),
+        BetCommand::Companies { campaign } => {
+            let mut s = open_store()?;
+            let id = resolve_campaign(&mut s, &campaign)?;
+            let companies = service::campaign_companies(&mut s, id)?;
+            let rows: Vec<Vec<String>> = companies
+                .iter()
+                .map(|company| {
+                    vec![
+                        company.company_id.to_string(),
+                        company.name.clone(),
+                        company.domain.clone().unwrap_or_default(),
+                        company.country.clone(),
+                        fit_text(company.fit).into(),
+                        company.fit_reason.clone(),
+                        company.people.to_string(),
+                    ]
+                })
+                .collect();
+            let headers = [
+                "ID", "Company", "Website", "Country", "Fits", "Reason", "People",
+            ];
+            let text = table(&headers, &rows, table_width());
+            Answer::new(companies, &["pipeline campaign check ID COMPANY yes"], text)
+        }
+        BetCommand::Check {
+            campaign,
+            company,
+            fit,
+            reason,
+            reason_file,
+        } => {
+            let reason = match reason_file {
+                Some(path) => read_file(&path)?,
+                None => reason.unwrap_or_default(),
+            };
+            let mut s = open_store()?;
+            let id = resolve_campaign(&mut s, &campaign)?;
+            let view = service::set_company_fit(&mut s, id, company, fit == "yes", &reason)?;
+            let text = format!("{} fits: {}.", view.name, fit_text(view.fit));
+            Answer::new(view, &["pipeline campaign companies ID"], text)
+        }
         BetCommand::Opportunity {
             text,
             file,
@@ -1313,8 +1514,216 @@ fn cmd_bet(command: BetCommand) -> Result<Answer> {
             let mut s = open_store()?;
             let profile = current_profile_id(&s)?;
             service::add_opportunity(&mut s, profile, &text, &url, dated_on)?;
-            Answer::new(json!({}), &["pipeline bet list"], "Saved the opportunity.")
+            Answer::new(
+                json!({}),
+                &["pipeline campaign list"],
+                "Saved the opportunity.",
+            )
         }
+    }
+}
+
+fn fit_text(fit: Option<bool>) -> &'static str {
+    match fit {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "not checked",
+    }
+}
+
+fn render_plan(plan: Option<&PlanView>) -> String {
+    let Some(plan) = plan else {
+        return "No plan yet. Tell Claude what you sell, to whom and where.".into();
+    };
+    let mut lines = vec![format!("Plan {}: {}", plan.plan_id, plan.state.as_str())];
+    match plan.limit_micro {
+        Some(limit) => lines.push(format!(
+            "Budget: {}. Spent {}, reserved {}, left {}, not set aside {}.",
+            usd(limit),
+            usd(plan.charged_micro),
+            usd(plan.reserved_micro),
+            usd(plan.left_micro),
+            usd(plan.unallocated_micro)
+        )),
+        None => lines.push(format!("Suggested budget: {}.", usd(plan.suggested_micro))),
+    }
+    if plan.state == PlanState::Draft {
+        lines.push("It waits for your approval. Nothing is spent before that.".into());
+    }
+    lines.push("\nSteps:".into());
+    for step in &plan.steps {
+        let mut line = format!(
+            "  {}. {} ({})",
+            step.number,
+            step.title,
+            step.state.as_str()
+        );
+        if !step.note.is_empty() {
+            line.push_str(&format!(": {}", step.note));
+        }
+        lines.push(line);
+    }
+    let rows: Vec<Vec<String>> = plan
+        .campaigns
+        .iter()
+        .map(|item| {
+            vec![
+                item.campaign_id.to_string(),
+                item.title.clone(),
+                format!("{} of {}", item.companies_fit, item.companies),
+                item.people.to_string(),
+                item.ready.to_string(),
+                usd(item.allocated_micro),
+                usd(item.charged_micro),
+                usd(item.reserved_micro),
+                usd(item.left_micro),
+            ]
+        })
+        .collect();
+    let headers = [
+        "ID",
+        "Campaign",
+        "Fit",
+        "People",
+        "Ready",
+        "Set aside",
+        "Spent",
+        "Reserved",
+        "Left",
+    ];
+    lines.push(format!("\n{}", table(&headers, &rows, table_width())));
+    if !plan.log.is_empty() {
+        lines.push("\nWhat happened:".into());
+    }
+    for item in &plan.log {
+        let who = item
+            .campaign
+            .as_ref()
+            .map(|title| format!("{title}: "))
+            .unwrap_or_default();
+        lines.push(format!(
+            "  {} {who}{}",
+            item.at.strftime("%Y-%m-%d %H:%M"),
+            item.text
+        ));
+    }
+    if !plan.summary.is_empty() {
+        lines.push(format!("\nSummary: {}", plan.summary));
+    }
+    lines.join("\n")
+}
+
+fn plan_answer(view: PlanView, next: &[&str]) -> Result<Answer> {
+    let text = render_plan(Some(&view));
+    Answer::new(view, next, text)
+}
+
+fn cmd_plan(command: PlanCommand) -> Result<Answer> {
+    let budget = match &command {
+        PlanCommand::Approve { usd } => crate::rules::parse_usd(usd)?,
+        _ => 0,
+    };
+    if matches!(command, PlanCommand::Approve { .. }) && !io::stdin().is_terminal() {
+        return Err(Error::new(
+            Kind::NeedsPerson,
+            "needs_person",
+            "Only a person can approve a plan. Ask them to use the dashboard, or to run this command in their own terminal.",
+        ));
+    }
+    let mut s = open_store()?;
+    let profile = current_profile_id(&s)?;
+    let current = service::plan(&mut s, profile)?;
+    let next = &["pipeline plan show"];
+    match command {
+        PlanCommand::Show => {
+            let text = render_plan(current.as_ref());
+            return Answer::new(current, &["pipeline campaign list"], text);
+        }
+        PlanCommand::Create { campaigns, budget } => {
+            let campaigns = campaigns
+                .iter()
+                .map(|campaign| resolve_campaign(&mut s, campaign))
+                .collect::<Result<_>>()?;
+            let new = NewPlan {
+                campaigns,
+                suggested_usd: budget,
+            };
+            let view = service::create_plan(&mut s, profile, new)?;
+            return plan_answer(view, &["pipeline plan wait"]);
+        }
+        _ => {}
+    }
+    let current = current.ok_or_else(|| {
+        Error::new(
+            Kind::Failure,
+            "not_found",
+            "No plan yet. Create one with: pipeline plan create --campaign ID --budget USD",
+        )
+    })?;
+    let id = current.plan_id;
+    match command {
+        PlanCommand::Show | PlanCommand::Create { .. } => unreachable!("answered above"),
+        PlanCommand::Approve { .. } => {
+            println!("{}\n", clean(&render_plan(Some(&current))));
+            if !confirm(&format!("Approve up to {} for this plan?", usd(budget)))? {
+                return Err(Error::new(
+                    Kind::NeedsPerson,
+                    "needs_person",
+                    "No approval was given.",
+                ));
+            }
+            plan_answer(service::approve_plan(&mut s, id, budget, "terminal")?, next)
+        }
+        PlanCommand::Wait { wait } => {
+            let deadline = Instant::now() + Duration::from_secs(wait);
+            loop {
+                if let Some(view) = service::plan(&mut s, profile)?
+                    && (view.plan_id != id || view.state != PlanState::Draft)
+                {
+                    return plan_answer(view, next);
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Answer::new(
+                        Option::<PlanView>::None,
+                        &["pipeline plan wait"],
+                        "The plan was not approved before the wait ended.",
+                    );
+                }
+                std::thread::sleep(remaining.min(Duration::from_secs(2)));
+            }
+        }
+        PlanCommand::Allocate {
+            campaign,
+            usd,
+            reason,
+        } => {
+            let campaign = resolve_campaign(&mut s, &campaign)?;
+            let micro = crate::rules::parse_usd(&usd)?;
+            plan_answer(service::allocate(&mut s, campaign, micro, &reason)?, next)
+        }
+        PlanCommand::Step {
+            number,
+            state,
+            note,
+        } => {
+            let note = note.unwrap_or_default();
+            plan_answer(service::plan_step(&mut s, id, number, state, &note)?, next)
+        }
+        PlanCommand::Note { text, campaign } => {
+            let campaign = campaign
+                .map(|campaign| resolve_campaign(&mut s, &campaign))
+                .transpose()?;
+            plan_answer(service::plan_note(&mut s, id, campaign, &text)?, next)
+        }
+        PlanCommand::Finish { summary, file } => {
+            let summary = text_value(summary, file, "--summary", true)?;
+            plan_answer(
+                service::finish_plan(&mut s, id, &summary)?,
+                &["pipeline today"],
+            )
+        }
+        PlanCommand::Stop => plan_answer(service::stop_plan(&mut s, id)?, next),
     }
 }
 
@@ -1323,7 +1732,7 @@ fn set_bet(bet: &str, state: CampaignState) -> Result<Answer> {
     let id = resolve_campaign(&mut s, bet)?;
     let view = service::set_bet_state(&mut s, id, state)?;
     let text = format!("{} is now {}.", view.title, view.state.as_str());
-    Answer::new(view, &["pipeline bet list"], text)
+    Answer::new(view, &["pipeline campaign list"], text)
 }
 
 fn cmd_contact(command: ContactCommand) -> Result<Answer> {
@@ -1436,7 +1845,11 @@ fn cmd_contact(command: ContactCommand) -> Result<Answer> {
             let mut s = open_store()?;
             let campaign = resolve_campaign(&mut s, &bet)?;
             let view = service::use_in_bet(&mut s, person, campaign, crate::today())?;
-            let text = format!("{} is {} in this bet.", view.name, view.status.as_str());
+            let text = format!(
+                "{} is {} in this campaign.",
+                view.name,
+                view.status.as_str()
+            );
             Answer::new(view, &["pipeline lead status ID ready"], text)
         }
     }
@@ -1678,7 +2091,11 @@ fn cmd_research(command: ResearchCommand) -> Result<Answer> {
             let mut s = open_store()?;
             let campaign_id = resolve_campaign(&mut s, &bet)?;
             let campaign = store::profiles::campaign(s.read(), campaign_id)?.ok_or_else(|| {
-                Error::new(Kind::Failure, "not_found", "That bet could not be found.")
+                Error::new(
+                    Kind::Failure,
+                    "not_found",
+                    "That campaign could not be found.",
+                )
             })?;
             let client = find_treg()?;
             let estimate = recipes::estimate(&client, &recipe, &campaign, rows)?;
@@ -1723,13 +2140,17 @@ fn cmd_budget(command: BudgetCommand) -> Result<Answer> {
                     .into_iter()
                     .find(|item| item.campaign_id == id)
                     .ok_or_else(|| {
-                        Error::new(Kind::Failure, "not_found", "That bet could not be found.")
+                        Error::new(
+                            Kind::Failure,
+                            "not_found",
+                            "That campaign could not be found.",
+                        )
                     })?;
                 let budget: BudgetView = item.budget.ok_or_else(|| {
                     Error::new(
                         Kind::Failure,
                         "budget_missing",
-                        "No budget has been approved for that bet yet.",
+                        "No budget has been approved for that campaign yet.",
                     )
                 })?;
                 let text = format!(
@@ -1741,7 +2162,7 @@ fn cmd_budget(command: BudgetCommand) -> Result<Answer> {
                 );
                 Answer::new(
                     budget,
-                    &["pipeline research estimate RECIPE --bet ID"],
+                    &["pipeline research estimate RECIPE --campaign ID"],
                     text,
                 )
             } else {
@@ -1769,11 +2190,11 @@ fn cmd_budget(command: BudgetCommand) -> Result<Answer> {
             let campaign = resolve_campaign(&mut s, &bet)?;
             let view = service::approve_budget(&mut s, campaign, micro, "terminal")?;
             let text = format!(
-                "Approved {} for bet {}.",
+                "Approved {} for campaign {}.",
                 usd_text(view.approved_micro),
                 view.campaign_id
             );
-            Answer::new(view, &["pipeline bet start ID"], text)
+            Answer::new(view, &["pipeline campaign start ID"], text)
         }
     }
 }
@@ -1795,7 +2216,7 @@ fn cmd_listen(wait: u64) -> Result<Answer> {
                 .or_else(|| view.campaign_id.map(|id| id.to_string()))
                 .unwrap_or_else(|| "none".into());
             let text = format!(
-                "Request {}: {} (person {}, bet {}): {}",
+                "Request {}: {} (person {}, campaign {}): {}",
                 view.id,
                 view.action.as_str(),
                 person,
@@ -1890,7 +2311,7 @@ fn cmd_import(from: &Path, yes: bool) -> Result<Answer> {
         plan.counts.profiles,
         plural(plan.counts.profiles, "profile", "profiles"),
         plan.counts.bets,
-        plural(plan.counts.bets, "bet", "bets"),
+        plural(plan.counts.bets, "campaign", "campaigns"),
         plan.counts.companies,
         plural(plan.counts.companies, "company", "companies"),
         plan.counts.people,
@@ -1955,10 +2376,10 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.write_all(bytes)
 }
 
-fn cmd_export(target: Option<PathBuf>) -> Result<Answer> {
-    let s = open_store()?;
+fn cmd_export(target: Option<PathBuf>, scope: Scope) -> Result<Answer> {
+    let mut s = open_store()?;
     let profile = current_profile_id(&s)?;
-    let bytes = export::workbook(&s, profile)?;
+    let bytes = export::workbook(&mut s, profile, scope)?;
     let path = match target {
         Some(path) => {
             if let Some(parent) = path.parent()
@@ -1980,7 +2401,11 @@ fn cmd_export(target: Option<PathBuf>) -> Result<Answer> {
         None => {
             let home = store::home()?;
             std::fs::create_dir_all(&home)?;
-            let base = format!("pipeline-export-{}-{}", profile, crate::today());
+            let part = match scope {
+                Scope::All => String::new(),
+                _ => format!("{}-", scope.as_str()),
+            };
+            let base = format!("pipeline-export-{part}{profile}-{}", crate::today());
             let mut number = 1u32;
             loop {
                 let name = if number == 1 {
@@ -2463,9 +2888,14 @@ fn menu_loop(s: &mut Store) -> Result<Answer> {
         };
         let state = service::state(s, profile.id, crate::today())?;
         let today = service::today(s, profile.id, crate::today())?;
-        let total = today.replies.len() + today.followups.len() + today.first_messages.len();
+        let first = today
+            .first_messages
+            .len()
+            .min(today.suggested_today as usize);
+        let total = today.replies.len() + today.followups.len() + first;
+        let plan = service::plan(s, profile.id)?;
         let waiting = today.replies.len();
-        let heading = format!(
+        let mut heading = format!(
             "Sales Pipeline 2.0          Profile: {}\n\n  {} {} to contact today, {} {} waiting",
             profile.name,
             total,
@@ -2473,6 +2903,12 @@ fn menu_loop(s: &mut Store) -> Result<Answer> {
             waiting,
             plural(waiting, "reply", "replies")
         );
+        if plan
+            .as_ref()
+            .is_some_and(|plan| plan.state == PlanState::Draft)
+        {
+            heading.push_str("\n  A plan is waiting for your approval");
+        }
         let items = vec![
             Item {
                 key: '1',
@@ -2523,8 +2959,11 @@ fn menu_loop(s: &mut Store) -> Result<Answer> {
             '2' => dispatch(Command::Today),
             '3' => interactive_reply(s, profile.id),
             '4' => interactive_search(),
-            '5' => dispatch(Command::Budget {
-                command: Some(BudgetCommand::Show { bet: None }),
+            '5' => cmd_budget(BudgetCommand::Show { bet: None }).map(|mut answer| {
+                if plan.is_some() {
+                    answer.text = format!("{}\n\n{}", render_plan(plan.as_ref()), answer.text);
+                }
+                answer
             }),
             '6' => interactive_profile(s, &state.profiles),
             '7' => interactive_settings(),
@@ -2670,7 +3109,7 @@ fn interactive_settings() -> Result<Answer> {
             } else {
                 Some(PathBuf::from(path))
             };
-            cmd_export(target)
+            cmd_export(target, Scope::All)
         }
         '2' => {
             let folder = prompt("Old data folder")?;
