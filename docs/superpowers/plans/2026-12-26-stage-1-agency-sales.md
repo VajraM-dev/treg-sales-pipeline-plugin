@@ -658,6 +658,8 @@ The old layout is `<home>/registry.db` and `<home>/<profile>/<campaign>/{config.
 
 - [ ] Connect the pages to the real server and fix differences against the contract, not by changing the contract quietly. Record any contract change in this plan.
 - [ ] Delete the old Python program, its tests, `build_windows.py` and `crm-preview.png`. They remain at tag `v1.4.1`.
+- [ ] The dashboard's deal form assumes two decimals. Use the same currency decimals as `src/export.rs`, for example 0 for JPY.
+- [ ] Remove the old test files from the exceptions in `tests/privacy.sh`.
 - [ ] Remove the `#![allow(unused, dead_code)]` lines and fix what they were hiding.
 - [ ] Search for leftovers: `grep -rnE "todo!|unimplemented!|sales\.py" src plugins README.md`. Expected: no matches.
 - [ ] Run `cargo build --release` and open the demo once. Commit: `Join Stage 1`.
