@@ -64,8 +64,7 @@ fn an_opt_out_reply_counts_and_status_changes_cannot_reverse_it() {
 
     let ready = service::change_status(&mut s, ines.lead, Status::Ready, Detail::None, TODAY);
     assert!(ready.is_err());
-    // Undo may reach an earlier change, but never the opt-out.
-    let _ = service::undo(&mut s, a);
+    assert!(service::undo(&mut s, a).is_err());
     assert!(blocked(&s, DOMAIN) && blocked(&s, INES));
 }
 
@@ -148,7 +147,7 @@ fn a_bounce_cannot_be_undone_and_needs_the_persons_own_address() {
     assert_eq!(status(&s, ines.lead), Status::Ready);
     assert!(!blocked(&s, second));
 
-    let _ = service::undo(&mut s, a);
+    assert!(service::undo(&mut s, a).is_err());
     assert!(blocked(&s, INES));
     let valid =
         "SELECT count(*) FROM routes WHERE result='valid' AND value='ines@kestrelfoods.example'";
@@ -505,51 +504,133 @@ fn a_free_mail_opt_out_closes_only_that_persons_leads() {
     assert_eq!(status(&s, owen), Status::Waiting);
 }
 
+fn cannot_undo(s: &mut Store, profile: i64, what: &str) {
+    let before = dump(s.read());
+    let error = service::undo(s, profile).unwrap_err();
+    assert_eq!(error.code, "usage", "{}", error.message);
+    let text = error.message.as_str();
+    assert!(text.starts_with("The last change was "), "{text}");
+    assert!(text.ends_with(", and it cannot be undone."), "{text}");
+    assert!(text.to_lowercase().contains(what), "{what}: {text}");
+    assert_eq!(dump(s.read()), before, "{what}");
+}
+
 #[test]
-fn undo_passes_over_a_lead_with_a_later_opt_out_or_bounce() {
-    for bounce in [false, true] {
+fn undo_stops_at_a_change_that_cannot_be_undone() {
+    type Change = fn(&mut Store, Ids, i64);
+    // The last text is a word that the answer must contain.
+    let changes: [(Change, &str); 6] = [
+        (
+            |s, ines, _| service::opt_out(s, ines.person, TODAY).unwrap(),
+            "opt",
+        ),
+        (
+            |s, ines, _| {
+                let detail = reply(ReplyKind::OptOut, "Please stop.");
+                service::change_status(s, ines.lead, Status::Replied, detail, TODAY).unwrap();
+            },
+            "opt",
+        ),
+        (
+            |s, ines, _| {
+                service::opt_out(s, ines.person, TODAY).unwrap();
+                service::correct_opt_out(s, ines.person, "Wrong person", "terminal").unwrap();
+            },
+            "correct",
+        ),
+        (
+            |s, ines, _| service::mark_bounced(s, ines.person, INES, TODAY).unwrap(),
+            "bounce",
+        ),
+        (
+            |s, ines, _| service::delete_person(s, ines.person).unwrap(),
+            "delet",
+        ),
+        (
+            |s, _, bet| {
+                service::approve_budget(s, bet, 2_000_000, "terminal").unwrap();
+            },
+            "budget",
+        ),
+    ];
+    for (change, what) in changes {
         let Db { mut s, dir: _dir } = db();
         let a = profile(&mut s, "A");
         let bet = running_bet(&mut s, a, "Orders", 1_000_000);
         let tom = "tom@aldersupply.example";
-        let tom = lead(
-            &mut s,
-            a,
-            bet,
-            verified("Tom Okafor", "aldersupply.example", tom),
-        )
-        .lead;
+        let tom = verified("Tom Okafor", "aldersupply.example", tom);
+        let tom = lead(&mut s, a, bet, tom).lead;
         make_ready(&mut s, tom).unwrap();
         let ines = lead(&mut s, a, bet, verified("Ines Fabre", DOMAIN, INES));
         make_ready(&mut s, ines.lead).unwrap();
-        service::skip(&mut s, tom, TODAY).unwrap();
         service::mark_sent(&mut s, ines.lead, TODAY).unwrap();
-        if bounce {
-            service::mark_bounced(&mut s, ines.person, INES, TODAY).unwrap();
-        } else {
-            service::opt_out(&mut s, ines.person, TODAY).unwrap();
-        }
-        let hers = |s: &Store| {
-            let sql = "SELECT l.status || l.sent_count || coalesce(l.close_reason,'') || m.sent_at
-                FROM leads l JOIN messages m ON m.lead_id=l.id WHERE l.id=?1";
-            s.read()
-                .query_row(sql, [ines.lead], |r| r.get::<_, String>(0))
-                .unwrap()
-        };
-        let skipped = "SELECT count(*) FROM leads WHERE skip_until IS NOT NULL";
-        let before = hers(&s);
-        assert_eq!(count(&s, skipped), 1);
+        // The older change that undo must not reach.
+        service::skip(&mut s, tom, TODAY).unwrap();
 
-        // The newest change left is the one to Tom.
+        change(&mut s, ines, bet);
+        cannot_undo(&mut s, a, what);
+        cannot_undo(&mut s, a, what);
+
+        // A newer change can be undone, and then undo stops at the same place.
+        let before = leads_and_messages(&s);
+        service::mark_sent(&mut s, tom, TODAY).unwrap();
         service::undo(&mut s, a).unwrap();
-        assert_eq!(count(&s, skipped), 0, "bounce: {bounce}");
-        assert_eq!(hers(&s), before);
-        let end = (0..20).find_map(|_| service::undo(&mut s, a).err());
-        assert_eq!(
-            end.expect("undo must end").message,
-            "There is nothing to undo."
-        );
-        assert_eq!(hers(&s), before);
+        assert_eq!(leads_and_messages(&s), before, "{what}");
+        cannot_undo(&mut s, a, what);
+    }
+}
+
+#[test]
+fn undo_never_reopens_a_lead_that_another_profiles_opt_out_closed() {
+    let Db { mut s, dir: _dir } = db();
+    let (a, b) = (profile(&mut s, "A"), profile(&mut s, "B"));
+    let bet = running_bet(&mut s, b, "Orders", 1_000_000);
+    let owen = lead(&mut s, b, bet, verified("Owen Achterberg", DOMAIN, OWEN)).lead;
+    make_ready(&mut s, owen).unwrap();
+    service::mark_sent(&mut s, owen, TODAY).unwrap();
+    let ines = service::add_contact(&mut s, a, verified("Ines Fabre", DOMAIN, INES)).unwrap();
+    service::opt_out(&mut s, ines.row.person_id, TODAY).unwrap();
+
+    let before = leads_and_messages(&s);
+    let _ = service::undo(&mut s, b);
+    assert_eq!(leads_and_messages(&s), before);
+    assert_eq!(close_reason(&s, owen).as_deref(), Some("Opted out"));
+    assert!(blocked(&s, DOMAIN));
+}
+
+#[test]
+fn undo_says_what_it_undid_and_for_whom() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let bet = running_bet(&mut s, a, "Orders", 1_000_000);
+    let mara = verified("Mara Lindqvist", DOMAIN, "mara@kestrelfoods.example");
+    let mara = lead(&mut s, a, bet, mara).lead;
+    make_ready(&mut s, mara).unwrap();
+    let won = Detail::Won {
+        minor: 500_000,
+        currency: "EUR".into(),
+    };
+    service::change_status(&mut s, mara, Status::Closed, won, TODAY).unwrap();
+    assert_eq!(
+        service::undo(&mut s, a).unwrap(),
+        "Closed as won: Mara Lindqvist"
+    );
+    let changes: [fn(&mut Store, i64); 3] = [
+        |s, lead| {
+            service::skip(s, lead, TODAY).unwrap();
+        },
+        |s, lead| {
+            service::set_fit(s, lead, Fit::Maybe, "Also sells to shops", "", "").unwrap();
+        },
+        |s, lead| {
+            service::mark_sent(s, lead, TODAY).unwrap();
+        },
+    ];
+    for change in changes {
+        change(&mut s, mara);
+        let text = service::undo(&mut s, a).unwrap();
+        let what = text.strip_suffix(": Mara Lindqvist");
+        assert!(what.is_some_and(|what| !what.is_empty()), "{text}");
     }
 }
 
@@ -688,7 +769,13 @@ fn correcting_an_opt_out_frees_leads_that_were_held() {
     service::opt_out(&mut s, ines.person, TODAY).unwrap();
     assert_eq!(status(&s, held), Status::NotReady);
 
-    service::correct_opt_out(&mut s, ines.person, "Logged for the wrong person").unwrap();
+    service::correct_opt_out(
+        &mut s,
+        ines.person,
+        "Logged for the wrong person",
+        "terminal",
+    )
+    .unwrap();
     assert!(!blocked(&s, DOMAIN) && !blocked(&s, INES));
     assert_eq!(status(&s, ines.lead), Status::Closed);
     assert_eq!(status(&s, held), Status::Ready);
@@ -973,4 +1060,322 @@ fn deleted_text_does_not_stay_in_the_write_ahead_log() {
     assert!(log().windows(name.len()).any(|bytes| bytes == name));
     service::delete_person(&mut s, ines.row.person_id).unwrap();
     assert!(!log().windows(name.len()).any(|bytes| bytes == name));
+}
+
+#[test]
+fn a_lead_without_a_usable_address_says_why_in_every_status() {
+    let no_consent = NewRoute {
+        consent_source: None,
+        consent_on: None,
+        ..route(INES, CheckResult::Valid)
+    };
+    let cases = [
+        (vec![], "Ireland", "Missing: an email address"),
+        (
+            vec![route(INES, CheckResult::Unchecked)],
+            "Ireland",
+            "Missing: verified email",
+        ),
+        (
+            vec![no_consent],
+            "Germany",
+            "Germany: cold email needs consent.",
+        ),
+    ];
+    for (routes, country, reason) in cases {
+        for to in [
+            Status::NotReady,
+            Status::Waiting,
+            Status::Meeting,
+            Status::Snoozed,
+            Status::Replied,
+            Status::Closed,
+        ] {
+            let Db { mut s, dir: _dir } = db();
+            let a = profile(&mut s, "A");
+            let bet = running_bet(&mut s, a, "Orders", 1_000_000);
+            let ines = NewContact {
+                country: country.into(),
+                ..person("Ines Fabre", Some(DOMAIN), routes.clone())
+            };
+            let ines = lead(&mut s, a, bet, ines).lead;
+            service::save_message(&mut s, ines, "Hi Ines, a question.", "").unwrap();
+            // A person may have phoned them, so the move itself is allowed.
+            if to != Status::NotReady {
+                service::change_status(&mut s, ines, to, Detail::None, TODAY).unwrap();
+            }
+            let view = service::lead(&mut s, ines, TODAY).unwrap();
+            assert_eq!(view.status, to);
+            // An answer to a reply needs no address, and a closed lead needs nothing.
+            let expected = !matches!(to, Status::Replied | Status::Closed);
+            assert_eq!(
+                view.missing.as_deref(),
+                expected.then_some(reason),
+                "{to:?}"
+            );
+            assert_eq!(view.email, None);
+            assert_eq!(view.message.unwrap().footer, Vec::<String>::new());
+            assert_eq!(view.checks, Vec::<String>::new());
+        }
+    }
+}
+
+#[test]
+fn a_followup_without_a_usable_address_says_why() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let bet = running_bet(&mut s, a, "Orders", 1_000_000);
+    let ines = lead(&mut s, a, bet, verified("Ines Fabre", DOMAIN, INES));
+    make_ready(&mut s, ines.lead).unwrap();
+    let sent = service::mark_sent(&mut s, ines.lead, TODAY).unwrap();
+    assert_eq!((sent.missing, sent.email.as_deref()), (None, Some(INES)));
+
+    service::mark_bounced(&mut s, ines.person, INES, TODAY).unwrap();
+    service::change_status(&mut s, ines.lead, Status::Waiting, Detail::None, TODAY).unwrap();
+    let view = service::lead(&mut s, ines.lead, TODAY).unwrap();
+    assert_eq!(view.missing.as_deref(), Some("Missing: verified email"));
+    assert_eq!(view.email, None);
+}
+
+/// Known by a company name and a free mail address, without a domain.
+fn free_mail_contact(name: &str, company: &str, address: &str) -> NewContact {
+    let route = route(&free_mail(address), CheckResult::Valid);
+    NewContact {
+        company: company.into(),
+        ..person(name, None, vec![route])
+    }
+}
+
+#[test]
+fn an_opt_out_blocks_the_company_by_name_and_by_domain() {
+    let Db { mut s, dir: _dir } = db();
+    let (a, b) = (profile(&mut s, "A"), profile(&mut s, "B"));
+    let ines = NewContact {
+        company: "Kestrel Foods".into(),
+        ..verified("Ines Fabre", DOMAIN, INES)
+    };
+    let ines = service::add_contact(&mut s, a, ines).unwrap().row.person_id;
+    service::opt_out(&mut s, ines, TODAY).unwrap();
+    for profile in [a, b] {
+        let by_name = free_mail_contact("Owen Achterberg", "kestrel foods", "owen.sample");
+        refused(&mut s, profile, by_name);
+        let by_domain = person("Owen Achterberg", Some(DOMAIN), vec![]);
+        refused(&mut s, profile, by_domain);
+    }
+    // Owen did not opt out, so their address stays usable at another company.
+    assert!(!blocked(&s, &free_mail("owen.sample")));
+    let elsewhere = free_mail_contact("Owen Achterberg", "Alder Supply", "owen.sample");
+    service::add_contact(&mut s, b, elsewhere).unwrap();
+}
+
+#[test]
+fn a_new_address_does_not_get_around_an_opt_out() {
+    let Db { mut s, dir: _dir } = db();
+    let (a, b) = (profile(&mut s, "A"), profile(&mut s, "B"));
+    let ines = NewContact {
+        company: "Kestrel Foods".into(),
+        ..verified("Ines Fabre", DOMAIN, INES)
+    };
+    // The second company has no domain, so only the person can be recognised.
+    let tom = free_mail_contact("Tom Okafor", "Alder Supply", "tom.sample");
+    for new in [ines, tom] {
+        let id = service::add_contact(&mut s, a, new).unwrap().row.person_id;
+        service::opt_out(&mut s, id, TODAY).unwrap();
+    }
+    for (profile, name, company, address) in [
+        (a, "Ines Fabre", "Kestrel Foods", "ines.new"),
+        (b, "Ines Fabre", "Kestrel Foods", "ines.other"),
+        (a, "Tom Okafor", "Alder Supply", "tom.new"),
+        (b, "Tom Okafor", "Alder Supply", "tom.other"),
+    ] {
+        refused(&mut s, profile, free_mail_contact(name, company, address));
+        // The new address is now blocked too, even without the company.
+        assert!(blocked(&s, &free_mail(address)), "{address}");
+        refused(&mut s, b, free_mail_contact(name, "", address));
+    }
+}
+
+#[test]
+fn an_opt_out_does_not_block_someone_else_with_the_same_name() {
+    let Db { mut s, dir: _dir } = db();
+    let (a, b) = (profile(&mut s, "A"), profile(&mut s, "B"));
+    for new in [
+        free_mail_contact("Tom Okafor", "Alder Supply", "tom.sample"),
+        free_mail_contact("Ines Fabre", "", "ines.sample"),
+    ] {
+        let id = service::add_contact(&mut s, a, new).unwrap().row.person_id;
+        service::opt_out(&mut s, id, TODAY).unwrap();
+    }
+    for (i, profile) in [a, b].into_iter().enumerate() {
+        for (name, company, address) in [
+            ("Tom Okafor", "Larkspur", "tom.larkspur"),
+            ("Tom Okafor", "", "tom.alone"),
+            // A colleague: free mail blocks the person, and the company has no domain.
+            ("Lena Moss", "Alder Supply", "lena.sample"),
+            // Neither has a company, so a name is not enough.
+            ("Ines Fabre", "", "ines.second"),
+        ] {
+            let new = free_mail_contact(name, company, &format!("{address}{i}"));
+            service::add_contact(&mut s, profile, new).unwrap();
+        }
+    }
+}
+
+#[test]
+fn an_opt_out_stops_every_step_for_that_person_in_another_profile() {
+    let Db { mut s, dir: _dir } = db();
+    let (a, b) = (profile(&mut s, "A"), profile(&mut s, "B"));
+    let first = running_bet(&mut s, b, "Orders", 1_000_000);
+    let second = running_bet(&mut s, b, "Invoices", 1_000_000);
+    // The same person with another address in each profile.
+    let theirs = free_mail_contact("Tom Okafor", "Alder Supply", "tom.two");
+    let theirs = lead(&mut s, b, first, theirs);
+    make_ready(&mut s, theirs.lead).unwrap();
+    let ours = free_mail_contact("Tom Okafor", "Alder Supply", "tom.one");
+    let ours = service::add_contact(&mut s, a, ours).unwrap().row.person_id;
+    service::opt_out(&mut s, ours, TODAY).unwrap();
+
+    let before = leads_and_messages(&s);
+    let steps: [(&str, sales_pipeline::Result<LeadView>); 4] = [
+        ("sent", service::mark_sent(&mut s, theirs.lead, TODAY)),
+        (
+            "message",
+            service::save_message(&mut s, theirs.lead, "Hi Tom, one more thing.", ""),
+        ),
+        (
+            "status",
+            service::change_status(&mut s, theirs.lead, Status::Waiting, Detail::None, TODAY),
+        ),
+        (
+            "bet",
+            service::use_in_bet(&mut s, theirs.person, second, TODAY),
+        ),
+    ];
+    for (step, result) in steps {
+        assert_eq!(result.unwrap_err().code, "do_not_contact", "{step}");
+    }
+    assert_eq!(leads_and_messages(&s), before);
+
+    // A correction frees them again.
+    service::correct_opt_out(&mut s, ours, "Wrong person", "terminal").unwrap();
+    service::use_in_bet(&mut s, theirs.person, second, TODAY).unwrap();
+    let another = free_mail_contact("Tom Okafor", "Alder Supply", "tom.three");
+    service::add_contact(&mut s, b, another).unwrap();
+}
+
+fn says(s: &Store, words: &str) -> bool {
+    dump(s.read())
+        .values()
+        .flatten()
+        .any(|row| row.contains(words))
+}
+
+#[test]
+fn a_correction_keeps_who_said_it() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let ines = service::add_contact(&mut s, a, verified("Ines Fabre", DOMAIN, INES)).unwrap();
+    let ines = ines.row.person_id;
+    service::opt_out(&mut s, ines, TODAY).unwrap();
+    let words = "Ines called and asked us to write again";
+    service::correct_opt_out(&mut s, ines, "She changed her mind", words).unwrap();
+    assert!(says(&s, words) && says(&s, "She changed her mind"));
+}
+
+#[test]
+fn the_command_cannot_correct_an_opt_out_without_the_person() {
+    let Db { mut s, dir } = db();
+    let a = profile(&mut s, "A");
+    let ines = service::add_contact(&mut s, a, verified("Ines Fabre", DOMAIN, INES)).unwrap();
+    let ines = ines.row.person_id;
+    service::opt_out(&mut s, ines, TODAY).unwrap();
+    let run = |more: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_pipeline"))
+            .args(["--json", "contact", "correct-optout", &ines.to_string()])
+            .arg("Logged for the wrong person")
+            .args(more)
+            .env("PIPELINE_HOME", dir.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let before = dump(s.read());
+    let output = run(&[]);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(!run(&["--user-said", " "]).status.success());
+    assert_eq!(dump(s.read()), before);
+
+    let words = "Yes, that was a different Ines";
+    let output = run(&["--user-said", words]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(!blocked(&s, DOMAIN) && !blocked(&s, INES));
+    assert!(says(&s, words));
+}
+
+#[test]
+fn a_first_message_waits_for_where_you_found_them() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let bet = running_bet(&mut s, a, "Orders", 1_000_000);
+    let new = |url: &str| NewContact {
+        source_label: " ".into(),
+        source_url: url.into(),
+        ..verified("Ines Fabre", DOMAIN, INES)
+    };
+    let ines = lead(&mut s, a, bet, new("")).lead;
+    let view = service::save_message(&mut s, ines, "Hi Ines, a question.", "").unwrap();
+    assert_eq!(view.status, Status::NotReady);
+    assert_eq!(
+        view.missing.as_deref(),
+        Some("Missing: where you found them")
+    );
+    let ready = service::change_status(&mut s, ines, Status::Ready, Detail::None, TODAY);
+    assert_eq!(ready.unwrap_err().code, "not_ready");
+    // Moving the lead by hand does not get around it.
+    service::change_status(&mut s, ines, Status::Waiting, Detail::None, TODAY).unwrap();
+    let before = leads_and_messages(&s);
+    let error = service::mark_sent(&mut s, ines, TODAY).unwrap_err();
+    assert_eq!(error.code, "not_ready");
+    assert_eq!(leads_and_messages(&s), before);
+
+    // A link alone is enough.
+    service::change_status(&mut s, ines, Status::NotReady, Detail::None, TODAY).unwrap();
+    let link = "https://directory.example/people";
+    service::add_contact(&mut s, a, new(link)).unwrap();
+    let view = service::lead(&mut s, ines, TODAY).unwrap();
+    assert_eq!((view.status, view.missing), (Status::Ready, None));
+    let footer = view.message.unwrap().footer;
+    assert!(footer.iter().any(|line| line.contains(link)), "{footer:?}");
+    service::mark_sent(&mut s, ines, TODAY).unwrap();
+
+    // The lines for the United States do not name a source.
+    let tom = NewContact {
+        country: "United States".into(),
+        source_label: String::new(),
+        source_url: String::new(),
+        ..verified(
+            "Tom Okafor",
+            "aldersupply.example",
+            "tom@aldersupply.example",
+        )
+    };
+    let tom = lead(&mut s, a, bet, tom).lead;
+    assert_eq!(make_ready(&mut s, tom).unwrap().status, Status::Ready);
+    service::mark_sent(&mut s, tom, TODAY).unwrap();
+}
+
+#[test]
+fn a_fit_needs_a_reason() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let bet = running_bet(&mut s, a, "Orders", 1_000_000);
+    let ines = lead(&mut s, a, bet, verified("Ines Fabre", DOMAIN, INES)).lead;
+    let before = dump(s.read());
+    for fit in [Fit::Yes, Fit::Maybe, Fit::No] {
+        for reason in ["", " \n"] {
+            let error = service::set_fit(&mut s, ines, fit, reason, "", "").unwrap_err();
+            assert_eq!(error.code, "usage");
+        }
+    }
+    assert_eq!(dump(s.read()), before);
 }

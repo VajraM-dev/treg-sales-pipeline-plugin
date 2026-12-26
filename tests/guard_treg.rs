@@ -179,10 +179,42 @@ fn no_budget_means_no_call() {
         bet,
         person("Owen Achterberg", Some("kestrelfoods.example"), vec![]),
     );
+    // The services never start a bet without a budget, so this checks the second barrier.
+    s.write(|tx| {
+        tx.execute("UPDATE campaigns SET state='running'", [])?;
+        Ok(())
+    })
+    .unwrap();
     let fake = Fake::doing(&["success"], found(), 4_000);
     let error = run(&mut s, &Priced(&fake), "emails", bet).unwrap_err();
     assert_eq!(error.code, "budget_missing");
     assert_eq!(fake.log(), Vec::<Value>::new());
+}
+
+#[test]
+fn a_bet_that_is_not_running_makes_no_call() {
+    for state in [CampaignState::Suggested, CampaignState::Stopped] {
+        for budget in [false, true] {
+            let Db { mut s, dir: _dir } = db();
+            let a = profile(&mut s, "A");
+            let bet = suggested_bet(&mut s, a, "Orders");
+            let owen = person("Owen Achterberg", Some("kestrelfoods.example"), vec![]);
+            lead(&mut s, a, bet, owen);
+            if budget {
+                service::approve_budget(&mut s, bet, 1_000_000, "dashboard").unwrap();
+            }
+            service::set_bet_state(&mut s, bet, state).unwrap();
+            let fake = Fake::doing(&["success"], found(), 4_000);
+            let error = run(&mut s, &Priced(&fake), "emails", bet).unwrap_err();
+            assert_eq!(
+                (error.code, error.message.as_str()),
+                ("usage", "Start the bet first."),
+                "{state:?}, budget: {budget}"
+            );
+            assert_eq!(fake.log(), Vec::<Value>::new());
+            assert_eq!(lookups(&s), vec![]);
+        }
+    }
 }
 
 #[test]
@@ -212,6 +244,53 @@ fn a_run_stops_when_the_next_cap_would_pass_the_budget() {
     let _ = run(&mut s, &Priced(&fake), "emails", bet);
     assert_eq!(fake.calls().len(), 2);
     assert_eq!(count(&s, "SELECT sum(charged_micro) FROM lookups"), 2 * CAP);
+}
+
+#[test]
+fn a_run_that_uses_up_the_budget_keeps_and_reports_what_it_saved() {
+    let Db { mut s, dir: _dir } = db();
+    let names = ["Owen Achterberg", "Ines Fabre", "Tom Okafor", "Lena Moss"];
+    let bet = people(&mut s, 3 * CAP + CAP / 2, &names);
+    let fake = Fake::doing(&["success"], found(), CAP);
+    let error = run(&mut s, &Priced(&fake), "emails", bet).unwrap_err();
+    assert_eq!(error.code, "budget_exceeded");
+    assert_eq!(fake.calls().len(), 3);
+    assert_eq!(emails(&s), 3);
+    let saved = lookups(&s);
+    assert_eq!(saved.len(), 3);
+    for lookup in saved {
+        assert_eq!(
+            (lookup.state, lookup.charged),
+            (LookupState::Done, Some(CAP))
+        );
+    }
+    // $0.30 charged and 3 saved.
+    let text = error.message;
+    assert!(text.contains("$0.3"), "{text}");
+    let rest = text.replace("$0.30", "").replace("$0.3", "");
+    assert!(rest.contains('3'), "{text}");
+}
+
+#[test]
+fn undo_passes_over_what_research_found() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let bet = running_bet(&mut s, a, "Orders", 1_000_000);
+    let owen = person("Owen Achterberg", Some("company0.example"), vec![]);
+    let owen = lead(&mut s, a, bet, owen).lead;
+    let before = table(s.read(), "leads");
+    service::skip(&mut s, owen, TODAY).unwrap();
+    let output = json!({"people": [
+        {"full_name": "Lena Moss", "title": "Buyer", "linkedin_url": "https://profiles.example/lena"},
+    ]});
+    let fake = Fake::doing(&["success"], output, 4_000);
+    assert_eq!(run(&mut s, &Priced(&fake), "people", bet).unwrap().saved, 1);
+
+    let text = service::undo(&mut s, a).unwrap();
+    assert!(text.ends_with(": Owen Achterberg"), "{text}");
+    let after = table(s.read(), "leads");
+    assert_eq!(after.len(), 2, "the new lead stays");
+    assert!(after.contains(&before[0]));
 }
 
 #[test]

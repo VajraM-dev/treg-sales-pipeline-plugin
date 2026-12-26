@@ -233,11 +233,11 @@ pub fn add_contact(s, profile, NewContact) -> Result<ContactView>;            //
 pub fn use_in_bet(s, person_id, campaign_id, today) -> Result<LeadView>;
 pub fn opt_out(s, person_id, today) -> Result<()>;
 pub fn mark_bounced(s, person_id, email, today) -> Result<()>;               // that address only; not undoable
-pub fn correct_opt_out(s, person_id, reason) -> Result<()>;
+pub fn correct_opt_out(s, person_id, reason, via) -> Result<()>;             // via: "terminal" or the person's own words, saved
 pub fn delete_person(s, person_id) -> Result<()>;
 pub fn bets(s, profile) -> Result<BetsView>;
 pub fn approve_budget(s, campaign_id, micro, via) -> Result<BudgetView>;
-pub fn undo(s, profile) -> Result<String>;                                    // returns what was undone
+pub fn undo(s, profile) -> Result<String>;                                    // what and who: "Closed as won: Mara Lindqvist"
 pub fn create_profile(s, NewProfile) -> Result<ProfileView>;
 pub fn update_profile(s, id, NewProfile) -> Result<ProfileView>;              // replaces the details; kind cannot change
 pub fn switch_profile(s, id) -> Result<ProfileView>;
@@ -281,10 +281,15 @@ pub fn menu::choose(heading: &str, items: &[Item]) -> Result<Option<usize>>;
 - `sweep`: Waiting with `sent_count` 3 and a past due date closes as "No response". Snoozed with a due date reached returns to `snoozed_from`.
 - A reply sets Replied. "Not now" and "out of office" with a date set Snoozed. "Not interested" closes. "Opt-out" calls `opt_out`.
 - **Today order:** Replied; Waiting and due; then Ready. Ready is sorted by reason to talk now, fit yes before maybe, then newest signal, and is limited to `weekly_target / 5` rounded up.
-- Undo restores the lead and message from the newest undoable event. Opt-outs, bounces and deletions are not undoable. Undo skips every lead whose person has a later opt-out or bounce. With nothing left it says "There is nothing to undo."
-- Changes the program makes by itself, such as `sweep`, are saved with `before_json` empty, so Undo skips them. When a person's action also changes the status, one event restores both.
+- Undo looks at the newest thing a person did in this profile, restores the lead and message, and names what and who: "Closed as won: Mara Lindqvist". When that newest thing is an opt-out, a correction, a bounce, a deletion or a budget approval, it changes nothing and returns `usage`: "The last change was <what>, and it cannot be undone." It never passes over it to an older change. It never reopens a lead that an opt-out closed, also one from another profile. With nothing left it says "There is nothing to undo."
+- Undo ignores changes the program makes by itself, such as `sweep`, and new contacts found by research. When a person's action also changes the status, one event restores both.
 - Undone events count nowhere: not in weeks, bets, "said", history, or the newest reply and sent event.
 - An opt-out closes every active lead of that person, and of everyone at the blocked company domain, in every profile, as "Opted out". From free mail, it closes only the leads of people with that address. Not ready leads stay, but cannot become active.
+- Opt-outs follow the person. `add_contact`, `use_in_bet`, `save_message`, `change_status` into an active status and `mark_sent` return `do_not_contact` when, in any profile, the company name or domain matches a company whose domain is on the do-not-contact list, or a person with the same name at the same known company opted out and this was not corrected. When `add_contact` recognises the person, it also adds the new address to the list. Two people with the same name and no company stay separate.
+- Correcting an opt-out needs the person. The command asks in a terminal. Without one it needs `--user-said "<their words>"`, which is saved, or it returns exit code 3.
+- A person can move a lead without a usable address by hand, but the program does not help to email it. In every status except Closed, when the next message is a First or Followup, `LeadView.missing` gives the reason. `email` is then null, and `footer` and `checks` are empty.
+- When the footer names a source, a lead without a source label or link cannot become Ready, and its first message cannot be marked sent: "Missing: where you found them". Import uses the host name of the source link as the label, or leaves it empty.
+- `set_fit` needs a reason. `recipes::run` needs a running bet, otherwise `usage`: "Start the bet first." A run that stops because the budget is used up keeps what it saved, and `budget_exceeded` says how much was charged and saved.
 - The do-not-contact check for a lead uses the company domain and all the person's addresses except invalid ones, even when none is usable.
 - `refresh_lead(tx, lead_id, today)` in `src/service/mod.rs` moves a lead between Not ready and Ready to match what is missing. Ready also needs a postal address when a line uses it, no do-not-contact entry and no busy company. It runs after `save_message`, `set_fit`, `add_contact` (all leads of that person), `mark_bounced`, `update_profile` and `correct_opt_out`.
 - The message kind follows the lead when it is used, not when it was drafted: Replied gives Answer, otherwise `sent_count` 0 gives First, else Followup.
@@ -437,7 +442,17 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 | store | Profile without a postal address | Not ready, "Your postal address"; Ready once it is set, with the sender's name and address in the footer |
 | store | The rules under "Status rules" on opt-outs, undo, `refresh_lead`, message kinds, sending, shared domains and merging | at least one test each, two profiles for opt-outs |
 | store | Undo after sent, status change and skip | lead and message identical to before |
+| store | Undo after an opt-out, correction, bounce, deletion or budget approval | `usage`, nothing changed, older changes untouched |
+| store | Opted-out person added again with a new free mail address, in either profile | `do_not_contact`, new address blocked |
+| store | Someone else with the same name | allowed |
+| store | Opt-out corrected by command without a terminal or `--user-said` | exit code 3, nothing changed |
+| store | No usable address, in each status | reason in `missing`; no email, footer or checks |
+| store | No source label or link, and the footer needs one | not Ready, first message not sent |
+| store | Fit without a reason | `usage` |
 | treg | No budget | `budget_missing`, no process started |
+| treg | Bet suggested or stopped | `usage`, "Start the bet first.", no process started |
+| treg | Budget used up after some calls | results kept; the message says how much was charged and saved |
+| treg | Undo after research found someone | the person's own last change is undone |
 | treg | Routed endpoint, no maximum in the catalog | cap is `max_usd`; a price of 0 that varies is not shown as free |
 | treg | Direct endpoint, worst case over `max_usd` or not stated | `needs_person`, no call made |
 | treg | GET step | one query argument per field, no body, its own key; a list or object in the body is refused before any call |
@@ -456,6 +471,7 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 | import | Archived with a real disqualifier | fit no, reason kept |
 | import | Paid valid email for one matching person | attached and verified |
 | import | Paid email that fits two people | listed as unresolved, attached to neither |
+| import | Person with and without a source link | host name as the source label, or empty |
 | web | Missing cookie, wrong Host, wrong Origin, missing header | 401, 403, 403, 403 |
 | web | Person named `<img src=x onerror=alert(1)>` | returned as JSON text; page test in Task 23 |
 | web | Request with an unknown action or 301 characters | 400 |
@@ -702,6 +718,8 @@ The old layout is `<home>/registry.db` and `<home>/<profile>/<campaign>/{config.
 - [ ] Import a copy of the user's 1.x data into a temporary `PIPELINE_HOME`. Compare counts with the old program. Show the user only the summary.
 - [ ] Run one small live recipe with a budget the user sets. Compare estimated and actual cost, and check data quality with them.
 - [ ] Push the branch and confirm CI passes on Windows, macOS and Linux.
+- [ ] Before the first tag, the user turns on immutable releases and a rule that protects `v*` tags on GitHub. Then pin the checksums of the release in the `setup` skill.
+- [ ] In the live recipe, check what Treg reports as the charge when a stored answer is returned, and for 409.
 - [ ] Tag `v2.0.0-beta.1`, then test a clean install, update and uninstall on each system. Real Mac hardware is outside CI, so ask someone with a Mac to try it.
 - [ ] Merge and publish 2.0.0 when the user agrees.
 

@@ -353,3 +353,40 @@ fn a_paid_email_that_fits_two_people_goes_to_neither() {
     assert_eq!(count(&s, "SELECT count(*) FROM people"), 2);
     assert_eq!(addresses(&s), []);
 }
+
+#[test]
+fn an_imported_source_is_the_site_it_came_from_or_empty() {
+    let old = Old::new();
+    old.account(
+        "kestrelfoods.example",
+        json!({"contacts": [contact("Owen Achterberg")]}),
+    );
+    old.account(
+        "aldersupply.example",
+        json!({"source_url": "", "contacts": [{"contact": "Tom Okafor", "role": "Finance Director"}]}),
+    );
+    let Db { mut s, dir: _dir } = db();
+    old.import(&mut s);
+    let sources: Vec<(String, String, String)> = s
+        .read()
+        .prepare("SELECT name, source_label, source_url FROM people ORDER BY name")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let row = |name: &str, label: &str, url: &str| (name.into(), label.into(), url.into());
+    assert_eq!(
+        sources,
+        [
+            row(
+                "Owen Achterberg",
+                "directory.example",
+                "https://directory.example/people"
+            ),
+            row("Tom Okafor", "", ""),
+        ]
+    );
+    let signals = "SELECT count(*) FROM signals WHERE label='Imported from version 1'";
+    assert_eq!(count(&s, signals), 0);
+}
