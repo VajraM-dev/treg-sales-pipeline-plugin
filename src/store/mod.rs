@@ -44,6 +44,40 @@ fn storage(message: impl Into<String>) -> Error {
     Error::new(Kind::Failure, "storage", message)
 }
 
+/// Removes backup and export copies in `folder` that may still hold deleted text. Returns the paths
+/// that were removed, and those that could not be, such as a file that is open in Excel.
+pub fn remove_copies(folder: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(std::result::Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            if !path.is_file() {
+                return false;
+            }
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                return false;
+            };
+            name.starts_with("pipeline.db.backup-")
+                || (name.starts_with("pipeline-export-") && name.ends_with(".xlsx"))
+        })
+        .collect();
+    paths.sort();
+    let (mut removed, mut left) = (Vec::new(), Vec::new());
+    for path in paths {
+        match std::fs::remove_file(&path) {
+            Ok(()) => removed.push(path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => left.push(path),
+        }
+    }
+    Ok((removed, left))
+}
+
 impl Store {
     /// Creates or migrates the database, with a backup before migrating.
     pub fn open(path: &Path) -> Result<Store> {
@@ -143,6 +177,20 @@ impl Store {
     pub fn read(&self) -> &Connection {
         &self.conn
     }
+
+    /// The folder that holds this store's database file, when it is on disk.
+    pub fn folder(&self) -> Option<PathBuf> {
+        let path = self.conn.path()?;
+        if path.is_empty() {
+            return None;
+        }
+        let parent = Path::new(path).parent()?;
+        if parent.as_os_str().is_empty() {
+            Some(PathBuf::from("."))
+        } else {
+            Some(parent.to_path_buf())
+        }
+    }
 }
 
 fn create_private_dir(path: &Path) -> Result<()> {
@@ -234,6 +282,26 @@ pub(crate) fn decode_json<T: DeserializeOwned>(text: &str) -> rusqlite::Result<T
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn a_copy_that_is_in_use_is_reported_and_the_rest_removed() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let open = dir.path().join("pipeline-export-1-2027-01-12.xlsx");
+        let backup = dir.path().join("pipeline.db.backup-1");
+        std::fs::write(&open, "copy").unwrap();
+        std::fs::write(&backup, "copy").unwrap();
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&open)
+            .unwrap();
+        let (removed, left) = remove_copies(dir.path()).unwrap();
+        assert_eq!(removed, [backup]);
+        assert_eq!(left, [open]);
+    }
+
     use rusqlite::Connection;
 
     #[test]

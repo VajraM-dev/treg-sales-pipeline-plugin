@@ -485,3 +485,198 @@ fn every_pipeline_suggestion_in_next_names_a_real_command() {
         );
     }
 }
+
+fn create_profile(home: &Path) -> String {
+    let output = run(
+        home,
+        &[
+            "--json",
+            "profile",
+            "create",
+            "--name",
+            "Studio North",
+            "--kind",
+            "agency",
+        ],
+    );
+    assert_eq!(
+        code(&output),
+        0,
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    value["data"]["id"].as_i64().unwrap().to_string()
+}
+
+fn add_contact(home: &Path, name: &str, email: &str) -> String {
+    let output = run(
+        home,
+        &[
+            "--json",
+            "contact",
+            "add",
+            "--name",
+            name,
+            "--email",
+            email,
+            "--company",
+            "Sample Company",
+            "--domain",
+            "sample.example",
+            "--source-label",
+            "Team page",
+            "--source-url",
+            "https://sample.example/team",
+        ],
+    );
+    assert_eq!(
+        code(&output),
+        0,
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    value["data"]["person_id"].as_i64().unwrap().to_string()
+}
+
+#[test]
+fn deleting_a_contact_removes_copies_and_names_them_in_text_and_json() {
+    let home = tempdir().unwrap();
+    create_profile(home.path());
+    let id = add_contact(home.path(), "Ines Fabre", "ines@sample.example");
+    std::fs::write(home.path().join("pipeline.db.backup-1"), "copy").unwrap();
+    std::fs::write(
+        home.path().join("pipeline-export-1-2026-12-26.xlsx"),
+        "copy",
+    )
+    .unwrap();
+    std::fs::write(home.path().join("notes.txt"), "keep").unwrap();
+    let output = run(home.path(), &["contact", "delete", &id, "--yes"]);
+    assert_eq!(
+        code(&output),
+        0,
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("pipeline.db.backup-1"), "{stdout}");
+    assert!(
+        stdout.contains("pipeline-export-1-2026-12-26.xlsx"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("by hand"), "{stdout}");
+    assert!(!home.path().join("pipeline.db.backup-1").exists());
+    assert!(
+        !home
+            .path()
+            .join("pipeline-export-1-2026-12-26.xlsx")
+            .exists()
+    );
+    assert!(home.path().join("notes.txt").exists());
+
+    let json_home = tempdir().unwrap();
+    create_profile(json_home.path());
+    let json_id = add_contact(json_home.path(), "Owen Achterberg", "owen@sample.example");
+    std::fs::write(json_home.path().join("pipeline.db.backup-2"), "copy").unwrap();
+    let output = run(
+        json_home.path(),
+        &["--json", "contact", "delete", &json_id, "--yes"],
+    );
+    assert_eq!(
+        code(&output),
+        0,
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let removed = value["data"]["removed"].as_array().unwrap();
+    assert!(
+        removed
+            .iter()
+            .any(|item| item.as_str() == Some("pipeline.db.backup-2")),
+        "{value}"
+    );
+    assert!(
+        value["data"]["note"].as_str().unwrap().contains("by hand"),
+        "{value}"
+    );
+    assert!(!json_home.path().join("pipeline.db.backup-2").exists());
+}
+
+#[test]
+fn export_never_replaces_an_existing_file() {
+    let home = tempdir().unwrap();
+    create_profile(home.path());
+    let existing = home.path().join("leads.xlsx");
+    std::fs::write(&existing, "old").unwrap();
+    let output = run(
+        home.path(),
+        &["--json", "export", "--out", existing.to_str().unwrap()],
+    );
+    assert_eq!(code(&output), 2);
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["error"]["code"], "usage");
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("leads.xlsx"),
+        "{value}"
+    );
+    assert_eq!(std::fs::read_to_string(&existing).unwrap(), "old");
+
+    let first = run(home.path(), &["--json", "export"]);
+    assert_eq!(
+        code(&first),
+        0,
+        "{}",
+        String::from_utf8_lossy(&first.stdout)
+    );
+    let first: Value = serde_json::from_slice(&first.stdout).unwrap();
+    let first_path = first["data"]["path"].as_str().unwrap().to_string();
+    let second = run(home.path(), &["--json", "export"]);
+    assert_eq!(
+        code(&second),
+        0,
+        "{}",
+        String::from_utf8_lossy(&second.stdout)
+    );
+    let second: Value = serde_json::from_slice(&second.stdout).unwrap();
+    let second_path = second["data"]["path"].as_str().unwrap().to_string();
+    assert_ne!(first_path, second_path);
+    assert!(second_path.contains("-2"), "{second_path}");
+    assert!(Path::new(&first_path).is_file());
+    assert!(Path::new(&second_path).is_file());
+}
+
+#[test]
+fn terminal_text_drops_control_characters_but_json_keeps_them() {
+    let home = tempdir().unwrap();
+    create_profile(home.path());
+    let name = "\x1b[31mSam\x1b[0m Lee";
+    let id = add_contact(home.path(), name, "sam@sample.example");
+    let output = run(home.path(), &["contact", "show", &id]);
+    assert_eq!(
+        code(&output),
+        0,
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains('\x1b'), "{stdout:?}");
+    assert!(stdout.contains("Sam"), "{stdout}");
+
+    let output = run(home.path(), &["--json", "contact", "show", &id]);
+    assert_eq!(
+        code(&output),
+        0,
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        value["data"]["name"].as_str().unwrap().contains('\x1b'),
+        "{value}"
+    );
+}

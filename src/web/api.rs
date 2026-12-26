@@ -408,8 +408,7 @@ async fn delete_contact(
     };
     respond((|| {
         let mut store = lock_store(&state)?;
-        service::delete_person(&mut store, id)?;
-        Ok(json!({}))
+        service::delete_person_report(&mut store, id)
     })())
 }
 

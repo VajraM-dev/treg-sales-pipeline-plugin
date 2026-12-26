@@ -119,6 +119,18 @@ fn budget_used_up(report: &RunReport) -> Error {
     )
 }
 
+/// The bet was stopped while this run was going. Everything saved before that stays saved.
+fn bet_stopped(report: &RunReport) -> Error {
+    Error::new(
+        Kind::Usage,
+        "usage",
+        format!(
+            "The bet was stopped. This run saved {} results so far, which are kept.",
+            report.saved
+        ),
+    )
+}
+
 fn parse_recipes(text: &str) -> Result<RecipeFile> {
     serde_json::from_str(text).map_err(|_| usage("The recipe file could not be read."))
 }
@@ -631,8 +643,9 @@ fn within_a_day(at: Timestamp) -> bool {
 enum Prepared {
     Skip,
     ExpiredHeld,
-    Call(Box<Lookup>),
+    Call(Box<Lookup>, bool),
     BudgetExceeded,
+    Stopped,
 }
 
 fn run_step(
@@ -662,6 +675,7 @@ fn run_step(
         let prepared = s.write(|tx| {
             let mut record;
             let mut old_cap = 0i64;
+            let mut retried = false;
             if let Some(lookup) = lookups::lookup_by_key(tx, &key)? {
                 match lookup.state {
                     LookupState::Done | LookupState::Empty => return Ok(Prepared::Skip),
@@ -677,6 +691,7 @@ fn run_step(
                             return Ok(Prepared::Skip);
                         }
                         old_cap = lookup.cap_micro;
+                        retried = true;
                         record = lookup;
                     }
                     LookupState::Pending => {
@@ -687,6 +702,7 @@ fn run_step(
                             return Ok(Prepared::ExpiredHeld);
                         }
                         old_cap = lookup.cap_micro;
+                        retried = true;
                         record = lookup;
                     }
                 }
@@ -723,6 +739,10 @@ fn run_step(
             record.person_id = target.person_id();
             record.result_json = None;
 
+            let current = crate::store::profiles::campaign(tx, info.campaign.id)?;
+            if current.is_none_or(|campaign| campaign.state != CampaignState::Running) {
+                return Ok(Prepared::Stopped);
+            }
             let budget =
                 lookups::latest_budget(tx, info.campaign.id)?.ok_or_else(budget_missing)?;
             let spent = lookups::charged_micro(tx, info.campaign.id)?;
@@ -739,15 +759,15 @@ fn run_step(
             } else {
                 lookups::update_lookup(tx, &record)?;
             }
-            Ok(Prepared::Call(Box::new(record)))
+            Ok(Prepared::Call(Box::new(record), retried))
         })?;
-        let record = match prepared {
+        let (record, retried) = match prepared {
             Prepared::Skip => continue,
             Prepared::ExpiredHeld => {
                 report.held = report.held.saturating_add(1);
                 continue;
             }
-            Prepared::Call(record) => *record,
+            Prepared::Call(record, retried) => (*record, retried),
             Prepared::BudgetExceeded => {
                 return Err(if *made_any {
                     budget_used_up(report)
@@ -755,6 +775,7 @@ fn run_step(
                     budget_exceeded()
                 });
             }
+            Prepared::Stopped => return Err(bet_stopped(report)),
         };
         calls_made = calls_made.saturating_add(1);
         *made_any = true;
@@ -763,6 +784,21 @@ fn run_step(
         match t.call(method, &step.endpoint, &body, price.max_micro, &key) {
             Ok(reply) => {
                 if reply.http_status >= 400 {
+                    // 409 and 410 mean the call with this key is still running or its answer is
+                    // gone. A charge of 0 is not proof that nothing was charged, so keep it held
+                    // with its cap reserved.
+                    if matches!(reply.http_status, 409 | 410) {
+                        record.state = LookupState::Held;
+                        record.charged_micro = reply.charged_micro.filter(|&charge| charge > 0);
+                        record.call_id = Some(reply.call_id);
+                        record.result_json = None;
+                        s.write(|tx| lookups::update_lookup(tx, &record))?;
+                        if let Some(charged) = record.charged_micro {
+                            report.charged_micro = report.charged_micro.saturating_add(charged);
+                        }
+                        report.held = report.held.saturating_add(1);
+                        continue;
+                    }
                     let charged = reply.charged_micro;
                     // An unknown charge stays held, so its cap keeps counting against the budget.
                     record.state = if charged.is_some() {
@@ -781,7 +817,13 @@ fn run_step(
                     }
                     continue;
                 }
-                if let Some(charged) = reply.charged_micro {
+                // A retried call that returns a stored answer can report a charge of 0 even
+                // though the first call was charged; the real charge is unknown, so record the cap.
+                let charged = match reply.charged_micro {
+                    Some(0) if retried => Some(record.cap_micro),
+                    other => other,
+                };
+                if let Some(charged) = charged {
                     let call_id = reply.call_id.clone();
                     let result = reply.result.clone();
                     let outcome = s.write(|tx| {
@@ -2021,5 +2063,144 @@ mod tests {
             error.message
         );
         assert_eq!(lookups::lookups(s.read(), bet).unwrap().len(), 1);
+    }
+
+    struct StopAfterFirstCall<'a> {
+        inner: &'a Fake,
+        path: std::path::PathBuf,
+        bet: i64,
+        stopped: AtomicUsize,
+    }
+
+    impl Treg for StopAfterFirstCall<'_> {
+        fn call(
+            &self,
+            method: Method,
+            endpoint: &str,
+            body: &Value,
+            cap: i64,
+            key: &str,
+        ) -> Result<Reply> {
+            if self.stopped.fetch_add(1, Ordering::SeqCst) == 0 {
+                let mut other = Store::open(&self.path).unwrap();
+                service::set_bet_state(&mut other, self.bet, CampaignState::Stopped).unwrap();
+            }
+            self.inner.call(method, endpoint, body, cap, key)
+        }
+
+        fn price(&self, endpoint: &str, rows: u32, ceiling: i64) -> Result<Price> {
+            self.inner.price(endpoint, rows, ceiling)
+        }
+
+        fn check(&self) -> Result<String> {
+            self.inner.check()
+        }
+    }
+
+    #[test]
+    fn a_run_checks_the_bet_state_before_every_call() {
+        let (dir, mut s) = db();
+        let path = dir.path().join("pipeline.db");
+        let p = profile(&mut s, "A");
+        let bet = running_bet(&mut s, p, 1_000_000);
+        add_person(&mut s, p, bet, "Owen Achterberg", "company0.example", None);
+        add_person(&mut s, p, bet, "Ines Fabre", "company1.example", None);
+        let inner = Fake::constant();
+        let stopper = StopAfterFirstCall {
+            inner: &inner,
+            path,
+            bet,
+            stopped: AtomicUsize::new(0),
+        };
+        let error = run(&mut s, &stopper, "emails", bet, 5).unwrap_err();
+        assert_eq!(error.code, "usage");
+        assert!(error.message.contains("stopped"), "{}", error.message);
+        assert!(error.message.contains('1'), "{}", error.message);
+        assert_eq!(inner.call_count(), 1);
+        let saved = lookups::lookups(s.read(), bet).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].state, LookupState::Done);
+        assert_eq!(
+            contacts::routes(s.read(), saved[0].person_id.unwrap())
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_409_or_410_reply_stays_held_with_the_cap_reserved() {
+        for status in [409u16, 410] {
+            let (_dir, mut s) = db();
+            let p = profile(&mut s, "A");
+            let bet = running_bet(&mut s, p, 1_000_000);
+            add_person(&mut s, p, bet, "Owen Achterberg", "company0.example", None);
+            let fake = Fake::new(
+                price(CAP, CAP),
+                vec![Answer::Reply {
+                    result: json!({}),
+                    charged: Some(0),
+                    status,
+                }],
+            );
+            let report = run(&mut s, &fake, "emails", bet, 5).unwrap();
+            assert_eq!(
+                (report.saved, report.held, report.charged_micro),
+                (0, 1, 0),
+                "{status}"
+            );
+            let lookup = lookups::lookups(s.read(), bet).unwrap().remove(0);
+            assert_eq!(lookup.state, LookupState::Held, "{status}");
+            assert_eq!(lookup.charged_micro, None, "{status}");
+            assert_eq!(
+                lookups::reserved_micro(s.read(), bet).unwrap(),
+                CAP,
+                "{status}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_retried_lookup_with_a_zero_charge_records_the_cap() {
+        for prior in [LookupState::Held, LookupState::Pending] {
+            let (_dir, mut s) = db();
+            let p = profile(&mut s, "A");
+            let bet = running_bet(&mut s, p, 1_000_000);
+            add_person(&mut s, p, bet, "Owen Achterberg", "company0.example", None);
+            let first = Fake::new(
+                price(CAP, CAP),
+                vec![Answer::Reply {
+                    result: json!({}),
+                    charged: None,
+                    status: 200,
+                }],
+            );
+            let report = run(&mut s, &first, "emails", bet, 5).unwrap();
+            assert_eq!(report.held, 1, "{prior:?}");
+            let lookup = lookups::lookups(s.read(), bet).unwrap().remove(0);
+            assert_eq!(lookup.state, LookupState::Held);
+            s.write(|tx| {
+                tx.execute(
+                    "UPDATE lookups SET state = ?1 WHERE id = ?2",
+                    params![prior.as_str(), lookup.id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            let second = Fake::new(
+                price(CAP, CAP),
+                vec![Answer::Reply {
+                    result: json!({"output": {"email": "found@company0.example"}}),
+                    charged: Some(0),
+                    status: 200,
+                }],
+            );
+            let report = run(&mut s, &second, "emails", bet, 5).unwrap();
+            assert_eq!(report.saved, 1, "{prior:?}");
+            assert_eq!(report.charged_micro, CAP, "{prior:?}");
+            let after = lookups::lookups(s.read(), bet).unwrap().remove(0);
+            assert_eq!(after.state, LookupState::Done, "{prior:?}");
+            assert_eq!(after.charged_micro, Some(CAP), "{prior:?}");
+        }
     }
 }

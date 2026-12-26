@@ -1772,12 +1772,12 @@ async function doDelete(c) {
     return;
   }
   try {
-    await api('DELETE', `/api/contacts/${c.person_id}`);
+    const report = await api('DELETE', `/api/contacts/${c.person_id}`);
     const dr = $('#dr');
     if (dr.open) dr.close();
     S.contact = null;
     await refreshAfterChange();
-    toast(`${c.name} deleted.`);
+    toast(`${c.name} deleted. ${(report && report.note) || ''}`.trim());
   } catch (e) {
     toast(e.message);
   }
