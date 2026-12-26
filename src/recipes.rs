@@ -1886,6 +1886,44 @@ mod tests {
             (LookupState::Held, None)
         );
         assert_eq!(lookups::reserved_micro(s.read(), bet).unwrap(), CAP);
+
+        // A failure that cost nothing may be retried with the same key.
+        let (_dir3, mut s) = db();
+        let p = profile(&mut s, "A");
+        let bet = running_bet(&mut s, p, 1_000_000);
+        add_person(&mut s, p, bet, "Owen Achterberg", "company0.example", None);
+        let free_failure = Fake::new(
+            price(CAP, CAP),
+            vec![
+                Answer::Reply {
+                    result: json!({}),
+                    charged: Some(0),
+                    status: 503,
+                },
+                Answer::Reply {
+                    result: json!({"output": {"email": "found@company0.example"}}),
+                    charged: Some(4_000),
+                    status: 200,
+                },
+            ],
+        );
+        let report = run(&mut s, &free_failure, "emails", bet, 5).unwrap();
+        assert_eq!((report.saved, report.held), (0, 0));
+        let lookup = lookups::lookups(s.read(), bet).unwrap().remove(0);
+        assert_eq!(
+            (lookup.state, lookup.charged_micro),
+            (LookupState::Failed, Some(0))
+        );
+        let report = run(&mut s, &free_failure, "emails", bet, 5).unwrap();
+        assert_eq!(report.saved, 1);
+        let calls = free_failure.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].key, calls[1].key);
+        let lookup = lookups::lookups(s.read(), bet).unwrap().remove(0);
+        assert_eq!(
+            (lookup.state, lookup.charged_micro),
+            (LookupState::Done, Some(4_000))
+        );
     }
 
     #[test]
