@@ -441,3 +441,128 @@ test('the demo label is absent for real data', async ({ page, app }) => {
   await nav(page, 'Bets');
   await expect(page.locator('#dm')).toHaveCount(0);
 });
+
+test('Today shows the email address and Copy address copies it', async ({ page, context, app }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, app);
+  const lead = app.db.today.replies[0];
+  await expect(page.locator('#today .head')).toContainText(lead.email);
+  await page.getByRole('button', { name: 'Copy address' }).click();
+  await expect(toast(page)).toContainText('Address copied');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(lead.email);
+});
+
+test('a missing item blocks a non-answer and shows the reason in place of the footer', async ({ page, app }) => {
+  const owen = app.db.today.followups[0];
+  owen.missing = 'Missing: verified email';
+  await open(page, app);
+  await page.keyboard.press('j');
+  await expect(heading(page)).toHaveText('Owen Achterberg');
+  await expect(page.locator('#message-block-reason')).toHaveText('Missing: verified email');
+  await expect(page.locator('#today .paper')).not.toContainText('Example Agency, 1 Sample Street');
+  const copy = page.getByRole('button', { name: 'Copy message' });
+  const sent = page.getByRole('button', { name: 'I sent it' });
+  await expect(copy).toHaveAttribute('aria-disabled', 'true');
+  await expect(copy).toHaveAttribute('aria-describedby', 'message-block-reason');
+  await expect(sent).toHaveAttribute('aria-disabled', 'true');
+  await expect(sent).toHaveAttribute('aria-describedby', 'message-block-reason');
+  await page.keyboard.press('c');
+  await expect(toast(page)).toContainText('Missing: verified email');
+  await page.keyboard.press('s');
+  await expect(toast(page)).toContainText('Missing: verified email');
+  expect(posted(app, `/api/leads/${owen.lead_id}/sent`)).toHaveLength(0);
+});
+
+test('a missing address blocks a first message, while an answer is still allowed', async ({ page, app }) => {
+  app.db.today.first_messages[0].email = null;
+  app.db.today.replies[0].missing = 'Missing: verified email';
+  app.db.today.replies[0].email = null;
+  await open(page, app);
+  await expect(page.getByRole('button', { name: 'Copy message' })).not.toHaveAttribute('aria-disabled', 'true');
+  await page.keyboard.press('j');
+  await page.keyboard.press('j');
+  await expect(heading(page)).toHaveText('Mara Lindqvist');
+  await expect(page.locator('#message-block-reason')).toHaveText('Missing: an email address');
+  const copy = page.getByRole('button', { name: 'Copy message' });
+  const sent = page.getByRole('button', { name: 'I sent it' });
+  await expect(copy).toHaveAttribute('aria-disabled', 'true');
+  await expect(sent).toHaveAttribute('aria-disabled', 'true');
+  await copy.click({ force: true });
+  await expect(toast(page)).toContainText('Missing: an email address');
+  await page.keyboard.press('s');
+  await expect(toast(page)).toContainText('Missing: an email address');
+  expect(posted(app, '/api/leads/3/sent')).toHaveLength(0);
+});
+
+test('contact panel asks Claude to write only when there is no saved message', async ({ page, app }) => {
+  await open(page, app);
+  await nav(page, 'Contacts');
+  await page.getByRole('button', { name: 'Hugo Perrin' }).click();
+  const panel = page.getByRole('dialog', { name: 'Hugo Perrin' });
+  await expect(panel.getByRole('button', { name: 'Ask Claude to write a message' })).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Open the message' })).toHaveCount(0);
+});
+
+test('Open the message for a lead not on Today loads it with a way back to the list', async ({ page, app }) => {
+  app.db.contact.leads[0].has_message = true;
+  app.db.contact.leads[0].message = 'Saved message for Hugo.';
+  await open(page, app);
+  await nav(page, 'Contacts');
+  await page.getByRole('button', { name: 'Hugo Perrin' }).click();
+  const panel = page.getByRole('dialog', { name: 'Hugo Perrin' });
+  await panel.getByRole('button', { name: 'Open the message' }).click();
+  await expect(panel).toBeHidden();
+  await expect(heading(page)).toHaveText('Hugo Perrin');
+  await expect(page.locator('#today')).toContainText("Not on today's list");
+  await expect(message(page)).toHaveText('Saved message for Hugo.');
+  await page.getByRole('button', { name: "Back to today's list" }).click();
+  await expect(page.locator('#today')).not.toContainText("Not on today's list");
+  await expect(heading(page)).toHaveText('Ines Fabre');
+});
+
+test('a finished request shows its result once per browser session', async ({ page, app }) => {
+  await open(page, app);
+  const request = app.db.state.requests.find(r => r.id === 2);
+  request.state = 'done';
+  request.result = 'Shortened the message.';
+  await expect(toast(page)).toContainText('Shortened the message.', { timeout: 6000 });
+  await page.reload();
+  await expect(page.locator('.rail h1')).toHaveText('4 people today');
+  await expect(toast(page)).not.toContainText('Shortened the message.');
+});
+
+test('waiting and failed requests show near the Ask Claude box, and a failure toasts', async ({ page, app }) => {
+  await open(page, app);
+  await page.keyboard.press('j');
+  await page.keyboard.press('j');
+  await expect(heading(page)).toHaveText('Mara Lindqvist');
+  await expect(page.locator('.reqs')).toContainText('Make it shorter');
+  await expect(page.locator('.reqs')).toContainText('Waiting for Claude');
+  const request = app.db.state.requests.find(r => r.id === 2);
+  request.state = 'failed';
+  request.result = 'Could not reach the site.';
+  await expect(toast(page)).toContainText('Claude could not do it: Could not reach the site.', { timeout: 6000 });
+  await expect(page.locator('.reqs')).toContainText('Claude could not do it: Could not reach the site.');
+  await page.keyboard.press('k');
+  await page.keyboard.press('k');
+  await expect(heading(page)).toHaveText('Ines Fabre');
+  await expect(page.locator('.reqs')).toHaveCount(0);
+});
+
+test('undo refused shows the message from the server', async ({ page, app }) => {
+  await open(page, app);
+  await nav(page, 'Pipeline');
+  await page.route('**/api/undo', route => route.fulfill({
+    status: 409,
+    contentType: 'application/json',
+    body: JSON.stringify({
+      ok: false, data: null,
+      error: { code: 'do_not_contact', message: 'Undo is blocked by a later opt-out.' },
+      next: []
+    })
+  }));
+  await drag(page, card(page, 'Mara Lindqvist'), column(page, 'waiting'));
+  await expect(column(page, 'waiting').locator('.k', { hasText: 'Mara Lindqvist' })).toBeVisible();
+  await toast(page).getByRole('button', { name: 'Undo' }).click();
+  await expect(toast(page)).toContainText('Undo is blocked by a later opt-out.');
+});

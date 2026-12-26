@@ -63,6 +63,15 @@ const RESULT_LABELS = {
 };
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const REQUEST_LABELS = {
+  write: 'Write a message',
+  shorten: 'Make it shorter',
+  another_angle: 'Try another angle',
+  find_more: 'Find more like this',
+  refresh: 'Refresh details',
+  custom: 'Ask Claude'
+};
+const SHOWN_REQUESTS_KEY = 'pipeline.request-results-shown';
 
 const S = {
   fixtures: new URLSearchParams(location.search).has('fixtures'),
@@ -76,6 +85,7 @@ const S = {
   page: 'today',
   selected: null,
   selectedIndex: 0,
+  externalLead: null,
   contactsQuery: { q: '', filter: 'all', page: 1 },
   loading: true,
   error: null,
@@ -103,6 +113,114 @@ function contactLabel(value) {
 
 function firstName(name) {
   return String(name || '').trim().split(/\s+/)[0] || '';
+}
+
+function personRequestsNode(lead) {
+  const personRequests = ((S.state && S.state.requests) || []).filter(request =>
+    request.person_id === lead.person_id && (request.state === 'waiting' || request.state === 'failed')
+  );
+  if (!personRequests.length) return null;
+  const requestsBox = el('div', { class: 'reqs', 'aria-label': 'Claude requests' });
+  requestsBox.append(el('h2', {}, 'Claude requests'));
+  for (const request of personRequests) {
+    const failed = request.state === 'failed';
+    const detail = failed
+      ? `Claude could not do it: ${request.result || 'no reason given'}`
+      : 'Waiting for Claude';
+    requestsBox.append(el('div', { class: 'req' + (failed ? ' failed' : '') },
+      el('b', {}, requestLabel(request)),
+      el('span', {}, detail)
+    ));
+  }
+  return requestsBox;
+}
+
+function updateRequestsBox() {
+  const letter = $('#today .det .letter');
+  if (!letter) return;
+  const old = $('.reqs', letter);
+  if (old) old.remove();
+  const lead = S.externalLead || todayLeadById(S.selected);
+  if (!lead) return;
+  const box = personRequestsNode(lead);
+  if (box) letter.append(box);
+}
+
+function requestLabel(request) {
+  if (!request) return 'Request';
+  if (request.action === 'custom' && request.text) return `Ask Claude: ${request.text}`;
+  return REQUEST_LABELS[request.action] || request.action || 'Request';
+}
+
+function requestResultKey(request) {
+  return `${request.id}:${request.state}:${request.result || ''}`;
+}
+
+function loadShownRequestKeys() {
+  try {
+    const raw = sessionStorage.getItem(SHOWN_REQUESTS_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(list) ? list : []);
+  } catch (e) {
+    return new Set();
+  }
+}
+
+function saveShownRequestKeys(shown) {
+  try {
+    sessionStorage.setItem(SHOWN_REQUESTS_KEY, JSON.stringify(Array.from(shown)));
+  } catch (e) {
+    // The toast still appears once on this page.
+  }
+}
+
+function processRequestResults(requests) {
+  const shown = loadShownRequestKeys();
+  const fresh = [];
+  for (const request of requests || []) {
+    if (!request || (request.state !== 'done' && request.state !== 'failed')) continue;
+    const key = requestResultKey(request);
+    if (shown.has(key)) continue;
+    shown.add(key);
+    fresh.push(request);
+  }
+  if (!fresh.length) return;
+  fresh.sort((a, b) => {
+    const at = String(a.created_at || '');
+    const bt = String(b.created_at || '');
+    if (at !== bt) return at < bt ? -1 : 1;
+    return (Number(a.id) || 0) - (Number(b.id) || 0);
+  });
+  saveShownRequestKeys(shown);
+  for (const request of fresh) {
+    if (request.state === 'failed') {
+      toast(`Claude could not do it: ${request.result || 'no reason given'}`);
+    } else {
+      toast(request.result || 'Claude finished.');
+    }
+  }
+}
+
+function nextMessageKind(lead) {
+  if (lead && lead.message && lead.message.kind) return lead.message.kind;
+  if (lead && lead.status === 'replied') return 'answer';
+  return 'first';
+}
+
+function messageBlockReason(lead) {
+  const kind = nextMessageKind(lead);
+  if (kind !== 'answer' && lead.missing) return lead.missing;
+  if (kind !== 'answer' && !lead.email) return 'Missing: an email address';
+  return null;
+}
+
+async function copyAddress(email) {
+  try {
+    await navigator.clipboard.writeText(email);
+    toast('Address copied.');
+  } catch (e) {
+    toast('Could not copy the address.');
+  }
 }
 
 function parseDate(value) {
@@ -316,6 +434,7 @@ function snapshot() {
     contactCache: S.contactCache,
     selected: S.selected,
     selectedIndex: S.selectedIndex,
+    externalLead: S.externalLead,
     contactsQuery: S.contactsQuery
   }));
 }
@@ -476,11 +595,13 @@ function renderToday() {
 
   const entries = todayEntries();
   const ids = entries.map(e => e.lead.lead_id);
-  const previousIndex = S.selected ? ids.indexOf(S.selected) : -1;
-  if (previousIndex >= 0) S.selectedIndex = previousIndex;
-  if (!S.selected || previousIndex < 0) {
-    if (ids.length) S.selected = ids[Math.min(S.selectedIndex || 0, ids.length - 1)];
-    else S.selected = null;
+  if (!S.externalLead) {
+    const previousIndex = S.selected ? ids.indexOf(S.selected) : -1;
+    if (previousIndex >= 0) S.selectedIndex = previousIndex;
+    if (!S.selected || previousIndex < 0) {
+      if (ids.length) S.selected = ids[Math.min(S.selectedIndex || 0, ids.length - 1)];
+      else S.selected = null;
+    }
   }
   const dateValue = (S.state && S.state.today) || S.today.date;
   rail.append(el('h1', {}, entries.length ? (entries.length === 1 ? '1 person today' : `${entries.length} people today`) : 'All done'));
@@ -496,12 +617,18 @@ function renderToday() {
     rail.append(el('button', {
       type: 'button',
       class: 'q',
-      'aria-current': lead.lead_id === S.selected ? 'true' : null,
+      'aria-current': !S.externalLead && lead.lead_id === S.selected ? 'true' : null,
       onclick: () => {
+        S.externalLead = null;
         S.selected = lead.lead_id;
         renderToday();
       }
     }, el('b', {}, lead.name), el('span', {}, lead.company), el('span', {}, lead.line)));
+  }
+
+  if (S.externalLead) {
+    renderTodayDetail(det, S.externalLead, true);
+    return;
   }
 
   if (!entries.length) {
@@ -516,13 +643,32 @@ function renderToday() {
   renderTodayDetail(det, selectedEntry.lead);
 }
 
-function renderTodayDetail(det, lead) {
+function renderTodayDetail(det, lead, external) {
   det.classList.remove('lit');
   const head = el('div', { class: 'head' });
   const title = el('div', {},
-    el('h1', {}, lead.name),
-    el('p', {}, [lead.role, lead.company, lead.city].filter(Boolean).join(', '))
+    el('h1', {}, lead.name)
   );
+  if (lead.email) {
+    title.append(el('div', { class: 'mail' },
+      el('span', {}, lead.email),
+      el('button', { type: 'button', class: 'btn s', onclick: () => copyAddress(lead.email) }, 'Copy address')
+    ));
+  }
+  title.append(el('p', {}, [lead.role, lead.company, lead.city].filter(Boolean).join(', ')));
+  if (external) {
+    title.append(el('div', { class: 'outside' },
+      el('span', {}, "Not on today's list"),
+      el('button', {
+        type: 'button',
+        class: 'btn s',
+        onclick: () => {
+          S.externalLead = null;
+          renderToday();
+        }
+      }, "Back to today's list")
+    ));
+  }
   const statusSelect = el('select', { id: 'ss' }, STATUS_VALUES.map(v => el('option', { value: v }, statusLabel(v))));
   statusSelect.value = lead.status;
   statusSelect.addEventListener('change', () => {
@@ -542,7 +688,10 @@ function renderTodayDetail(det, lead) {
 
   const msg = lead.message;
   const checks = msg && lead.checks ? lead.checks : [];
-  const paper = el('div', { class: 'paper' + (checks.length || (msg && msg.footer && msg.footer.length) ? ' has-foot' : '') });
+  const blockReason = messageBlockReason(lead);
+  const paper = el('div', {
+    class: 'paper' + (checks.length || (msg && msg.footer && msg.footer.length) || blockReason ? ' has-foot' : '')
+  });
   const leftLabel = lead.reply ? 'Your answer' : msg && msg.kind === 'followup' ? 'Your follow-up' : msg && msg.kind === 'answer' ? 'Your answer' : 'Your first message';
   paper.append(el('div', { class: 'to' }, el('span', {}, leftLabel), el('span', {}, 'Click the text to edit')));
 
@@ -592,7 +741,9 @@ function renderTodayDetail(det, lead) {
     body._saving = saving;
   });
   paper.append(body);
-  if (msg && msg.footer && msg.footer.length) {
+  if (blockReason) {
+    paper.append(el('div', { class: 'foot block-reason', id: 'message-block-reason' }, blockReason));
+  } else if (msg && msg.footer && msg.footer.length) {
     const foot = el('div', { class: 'foot' });
     for (const line of msg.footer) foot.append(el('div', {}, line));
     paper.append(foot);
@@ -636,6 +787,9 @@ function renderTodayDetail(det, lead) {
   ask.append(askForm);
   letter.append(ask);
 
+  const requestsBox = personRequestsNode(lead);
+  if (requestsBox) letter.append(requestsBox);
+
   const side = el('aside', { class: 'side' });
   const fact = el('section', { class: 'fact' }, el('h2', {}, 'Why now'));
   if (lead.signal) {
@@ -665,6 +819,12 @@ function renderTodayDetail(det, lead) {
   const skipBtn = el('button', { type: 'button', class: 'btn t', id: 'bx' }, 'Skip today', el('kbd', {}, 'X'));
   copyBtn.addEventListener('click', () => copyMessage(lead));
   sentBtn.addEventListener('click', () => markSent(lead));
+  if (blockReason) {
+    copyBtn.setAttribute('aria-disabled', 'true');
+    copyBtn.setAttribute('aria-describedby', 'message-block-reason');
+    sentBtn.setAttribute('aria-disabled', 'true');
+    sentBtn.setAttribute('aria-describedby', 'message-block-reason');
+  }
   snoozeBtn.addEventListener('click', () => openSnoozeDialog(lead));
   skipBtn.addEventListener('click', () => skipLead(lead));
   acts.append(copyBtn, sentBtn, snoozeBtn, skipBtn, el('p', {}, 'J and K move between people'));
@@ -1335,10 +1495,16 @@ function renderContactPanel(c) {
 }
 
 async function openMessageForContact(c, hasMessage) {
-  const lead = hasMessage ? todayLeadForPerson(c.person_id) : null;
+  const saved = (c.leads || []).find(l => l.has_message) || null;
+  if (!hasMessage || !saved) {
+    askClaude({ action: 'write', personId: c.person_id, campaignId: latestCampaignId(c), name: c.name, label: 'Write a message' });
+    return;
+  }
+  const lead = todayLeadForPerson(c.person_id);
   if (lead) {
     const dr = $('#dr');
     if (dr.open) dr.close();
+    S.externalLead = null;
     S.selected = lead.lead_id;
     if (S.page !== 'today') {
       await setPage('today');
@@ -1349,7 +1515,19 @@ async function openMessageForContact(c, hasMessage) {
     }
     return;
   }
-  askClaude({ action: 'write', personId: c.person_id, campaignId: latestCampaignId(c), name: c.name, label: 'Write a message' });
+  try {
+    const fetched = S.fixtures
+      ? todayEntries().map(e => e.lead).find(l => l.lead_id === saved.lead_id)
+      : await api('GET', `/api/leads/${saved.lead_id}`);
+    if (!fetched) throw new Error('The saved message could not be opened.');
+    const dr = $('#dr');
+    if (dr.open) dr.close();
+    S.externalLead = fetched;
+    if (S.page !== 'today') await setPage('today');
+    else renderToday();
+  } catch (e) {
+    toast(e.message);
+  }
 }
 
 function openContactReplyDialog(c) {
@@ -1612,6 +1790,11 @@ async function syncMessageIfNeeded(lead) {
 }
 
 async function copyMessage(lead) {
+  const reason = messageBlockReason(lead);
+  if (reason) {
+    toast(reason);
+    return;
+  }
   let text = lead.message ? lead.message.body : '';
   const bodyEl = $('#today .det .body');
   if (bodyEl) text = messageText(bodyEl);
@@ -1626,6 +1809,11 @@ async function copyMessage(lead) {
 }
 
 async function markSent(lead) {
+  const reason = messageBlockReason(lead);
+  if (reason) {
+    toast(reason);
+    return;
+  }
   try {
     await syncMessageIfNeeded(lead);
   } catch (e) {
@@ -1714,7 +1902,7 @@ async function undoLast() {
     }
     toast(typeof result === 'string' && result ? result : 'Undone.');
   } catch (e) {
-    toast(e.message);
+    toast((e && e.message) || 'Could not undo.');
   }
 }
 
@@ -2137,6 +2325,7 @@ async function refreshAfterChange() {
   }
   try {
     S.state = await api('GET', '/api/state');
+    processRequestResults(S.state && S.state.requests);
   } catch (e) {
     // Keep the last known header state.
   }
@@ -2158,6 +2347,7 @@ async function setPage(page) {
     renderCurrentPage();
     return;
   }
+  if (page !== 'today') S.externalLead = null;
   S.page = page;
   renderCurrentPage();
   try {
@@ -2234,6 +2424,7 @@ async function switchProfile(id) {
   for (const btn of $$('#cf button')) btn.setAttribute('aria-pressed', btn.dataset.filter === 'all' ? 'true' : 'false');
   S.selected = null;
   S.selectedIndex = 0;
+  S.externalLead = null;
   S.today = null;
   S.board = null;
   S.bets = null;
@@ -2255,6 +2446,7 @@ async function switchProfile(id) {
     } catch (e) {
       S.error = e.message;
     }
+    processRequestResults(S.state.requests);
     renderNotice();
     renderCurrentPage();
     return;
@@ -2262,6 +2454,7 @@ async function switchProfile(id) {
   try {
     await api('POST', '/api/profile', { id });
     S.state = await api('GET', '/api/state');
+    processRequestResults(S.state && S.state.requests);
     const kind = S.state.profile ? S.state.profile.kind : 'agency';
     if ((S.page === 'bets' || S.page === 'people') && kind !== 'agency') S.page = 'today';
     const fresh = await fetchPageData(S.page);
@@ -2307,14 +2500,20 @@ async function pollState() {
     S.disconnected = false;
     if (!S.state) {
       S.state = state;
+      processRequestResults(S.state.requests);
       renderHeader();
       renderNotice();
       return;
     }
+    const requestsBefore = JSON.stringify(S.state.requests || []);
+    const requestsAfter = JSON.stringify(state.requests || []);
+    const requestsChanged = requestsBefore !== requestsAfter;
+    processRequestResults(state.requests);
     if (wasDisconnected) pendingReload = true;
     if (state.revision !== S.state.revision) pendingReload = true;
     S.state.agent = state.agent;
     S.state.week = state.week;
+    S.state.requests = state.requests;
     if (pendingReload && !isEditing()) {
       S.state = state;
       pendingReload = false;
@@ -2330,6 +2529,7 @@ async function pollState() {
     } else {
       renderHeader();
       if (wasDisconnected) renderNotice();
+      if (requestsChanged && S.page === 'today') updateRequestsBox();
     }
   } finally {
     S.pollBusy = false;
@@ -2352,6 +2552,7 @@ async function loadAll() {
       renderCurrentPage();
       return;
     }
+    processRequestResults(S.state.requests);
     const fresh = await fetchPageData(S.page);
     S.loading = false;
     if (fresh) S.error = null;
