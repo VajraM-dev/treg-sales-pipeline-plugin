@@ -14,6 +14,8 @@
 
 **How this plan differs from the usual format:** it gives exact contracts, test cases and commands, but not finished function bodies, because DeepSeek writes those. Opus writes the tests that protect money, privacy and contact rules before DeepSeek starts.
 
+**Status, 2026-12-26:** Tasks 0 to 24 are built, reviewed and tested on Windows. The boxes below were not ticked one by one. Task 25 is open; its boxes show what is left.
+
 ---
 
 ## Who does what
@@ -303,7 +305,7 @@ pub fn menu::pause() -> Result<()>;                                         // k
 - Opt-outs follow the person. `add_contact`, `use_in_bet`, `save_message`, `change_status` into an active status and `mark_sent` return `do_not_contact` when, in any profile, the company name or domain matches a company whose domain is on the do-not-contact list, or a person with the same name at the same known company opted out and this was not corrected. When `add_contact` recognises the person, it also adds the new address to the list. Two people with the same name and no company stay separate.
 - A bounce is not an opt-out. The address becomes invalid in every profile and stays invalid, whatever a later check, lookup or import says. Adding the person again with another address works. Adding someone new with only bounced addresses returns `do_not_contact`.
 - `find_emails` asks again for someone whose addresses are all invalid, once for each number of invalid addresses, and never saves an address known to be dead.
-- Correcting an opt-out works from any profile's record of the person: the same address, or the same name at the same company. A colleague's own opt-out stays. It needs the person. The command asks in a terminal. Without one it needs `--user-said "<their words>"`, which is saved, or it returns exit code 3.
+- Correcting an opt-out works from any profile's record of the person: the same address, or the same name at the same company. A colleague's own opt-out stays. It needs the person. The command asks in a terminal. Without one it returns exit code 3.
 - A person can move a lead without a usable address by hand, but the program does not help to email it. In every status except Closed, when the next message is a First or Followup, `LeadView.missing` gives the reason. `email` is then null, and `footer` and `checks` are empty.
 - When the footer names a source, a lead without a source label or link cannot become Ready, and its first message cannot be marked sent: "Missing: where you found them". Import uses the host name of the source link as the label, or leaves it empty.
 - `set_fit` needs a reason. Fit no closes an active lead as "Not a fit", in the same event, so one undo restores both. A Not ready lead stays Not ready. `recipes::run` needs a running bet, otherwise `usage`: "Start the bet first." A run that stops because the budget is used up keeps what it saved, and `budget_exceeded` says how much was charged and saved.
@@ -465,7 +467,7 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 | store | Undo after an opt-out, correction, bounce, deletion or budget approval | `usage`, nothing changed, older changes untouched |
 | store | Opted-out person added again with a new free mail address, in either profile | `do_not_contact`, new address blocked |
 | store | Someone else with the same name | allowed |
-| store | Opt-out corrected by command without a terminal or `--user-said` | exit code 3, nothing changed |
+| store | Opt-out corrected by command without a terminal | exit code 3, nothing changed |
 | store | No usable address, in each status | reason in `missing`; no email, footer or checks |
 | store | No source label or link, and the footer needs one | not Ready, first message not sent |
 | store | Fit without a reason | `usage` |
@@ -667,7 +669,7 @@ The old layout is `<home>/registry.db` and `<home>/<profile>/<campaign>/{config.
 
 - [ ] Add every command in section 12 of the spec, except `release`, `place` and `study`, which arrive with their stages. Each command calls one service function.
 - [ ] Long text comes from `--file PATH` or `--file -`. No command waits for typed input when there is no terminal; it returns exit code 3 instead.
-- [ ] `budget approve <bet> <usd>` asks for confirmation in a terminal. Without one it requires `--user-said "<their words>"`, which is saved with the approval.
+- [ ] `budget approve <bet> <usd>` asks for confirmation in a terminal. Without one it returns exit code 3, so an agent cannot approve a budget. The dashboard can.
 - [ ] `pipeline` alone opens the menu in a terminal, starts setup when there is no profile, and prints status otherwise.
 - [ ] `doctor` checks version, database, browser, port and `treg`, with one fix per problem. `update` and `uninstall` use the installer's rules; `uninstall` keeps data unless `--delete-data` is confirmed.
 - [ ] Every `--help` page has one example. Tests cover the JSON shape, exit codes 0 to 3, mistyped commands and no hidden prompts.
@@ -735,7 +737,7 @@ The old layout is `<home>/registry.db` and `<home>/<profile>/<campaign>/{config.
 ### Task 25: Live run and release
 **Model:** Opus with the user. **Each step needs the user's approval.**
 
-- [ ] Import a copy of the user's 1.x data into a temporary `PIPELINE_HOME`. Compare counts with the old program. Show the user only the summary.
+- [x] Import a copy of the user's 1.x data: skipped, because the user does not need the old data.
 - [ ] Run one small live recipe with a budget the user sets. Compare estimated and actual cost, and check data quality with them.
 - [ ] Push the branch and confirm CI passes on Windows, macOS and Linux.
 - [ ] Before the first tag, the user turns on immutable releases and a rule that protects `v*` tags on GitHub. Then pin the checksums of the release in the `setup` skill.

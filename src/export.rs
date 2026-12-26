@@ -194,7 +194,9 @@ pub fn workbook(s: &Store, profile: i64) -> Result<Vec<u8>> {
         .map(|campaign| (campaign.id, campaign.title.clone()))
         .collect();
     let all_leads = leads::leads(conn, profile)?;
-    let events = leads::events(conn, profile)?;
+    let mut events = leads::events(conn, profile)?;
+    // Some events have only a day, so the order they were saved in decides within one day.
+    events.sort_by_key(|event| std::cmp::Reverse((crate::service::utc_date(event.at), event.id)));
 
     let mut latest_lead: HashMap<i64, &Lead> = HashMap::new();
     let mut bets_by_person: HashMap<i64, Vec<String>> = HashMap::new();

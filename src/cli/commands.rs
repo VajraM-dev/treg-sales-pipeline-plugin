@@ -111,7 +111,7 @@ pub enum Command {
     },
     #[command(
         about = "Show or approve budgets",
-        after_help = "Example:\n  pipeline budget approve 1 3.00 --user-said 'Approve $3 for this bet.'"
+        after_help = "Example:\n  pipeline budget approve 1 3.00"
     )]
     Budget {
         #[command(subcommand)]
@@ -469,15 +469,9 @@ pub enum ContactCommand {
     Bounce { person: i64, email: String },
     #[command(
         about = "Correct an opt-out with a reason",
-        after_help = "Example:\n  pipeline contact correct-optout 1 \"Logged for the wrong person\" --user-said \"They asked us to write again.\""
+        after_help = "Example:\n  pipeline contact correct-optout 1 \"Logged for the wrong person\""
     )]
-    CorrectOptout {
-        person: i64,
-        reason: String,
-        /// The person's exact words, needed when there is no terminal.
-        #[arg(long = "user-said")]
-        user_said: Option<String>,
-    },
+    CorrectOptout { person: i64, reason: String },
     #[command(
         about = "Use a contact in a bet",
         after_help = "Example:\n  pipeline contact use 1 1"
@@ -718,15 +712,9 @@ pub enum BudgetCommand {
     Show { bet: Option<String> },
     #[command(
         about = "Approve a budget for one bet",
-        after_help = "Example:\n  pipeline budget approve 1 3.00 --user-said 'Approve $3 for this bet.'"
+        after_help = "Example:\n  pipeline budget approve 1 3.00"
     )]
-    Approve {
-        bet: String,
-        usd: String,
-        /// The person's exact words, needed when there is no terminal.
-        #[arg(long = "user-said")]
-        user_said: Option<String>,
-    },
+    Approve { bet: String, usd: String },
 }
 
 #[derive(Subcommand)]
@@ -1418,42 +1406,26 @@ fn cmd_contact(command: ContactCommand) -> Result<Answer> {
                 "Recorded the bounced address.",
             )
         }
-        ContactCommand::CorrectOptout {
-            person,
-            reason,
-            user_said,
-        } => {
+        ContactCommand::CorrectOptout { person, reason } => {
             if reason.trim().is_empty() {
                 return Err(usage("Give the reason with the command."));
             }
-            let via = match user_said {
-                Some(words) => {
-                    if words.trim().is_empty() {
-                        return Err(usage("Pass the person's exact words with --user-said."));
-                    }
-                    words
-                }
-                None if io::stdin().is_terminal() => {
-                    let ok = confirm(&format!("Correct the opt-out for contact {person}?"))?;
-                    if !ok {
-                        return Err(Error::new(
-                            Kind::NeedsPerson,
-                            "needs_person",
-                            "No correction was recorded.",
-                        ));
-                    }
-                    "terminal".to_string()
-                }
-                None => {
-                    return Err(Error::new(
-                        Kind::NeedsPerson,
-                        "needs_person",
-                        "A person must correct an opt-out. Run in a terminal or pass --user-said with their exact words.",
-                    ));
-                }
-            };
+            if !io::stdin().is_terminal() {
+                return Err(Error::new(
+                    Kind::NeedsPerson,
+                    "needs_person",
+                    "Only a person can correct an opt-out. Ask them to run this command in their own terminal.",
+                ));
+            }
+            if !confirm(&format!("Correct the opt-out for contact {person}?"))? {
+                return Err(Error::new(
+                    Kind::NeedsPerson,
+                    "needs_person",
+                    "No correction was recorded.",
+                ));
+            }
             let mut s = open_store()?;
-            service::correct_opt_out(&mut s, person, &reason, &via)?;
+            service::correct_opt_out(&mut s, person, &reason, "terminal")?;
             Answer::new(
                 json!({}),
                 &["pipeline contact show ID"],
@@ -1535,12 +1507,14 @@ fn cmd_lead(command: LeadCommand) -> Result<Answer> {
         LeadCommand::Show { lead } => {
             let view = service::lead(&mut s, lead, today)?;
             let text = format!(
-                "ID: {}\nName: {}\nCompany: {}\nStatus: {}\nMissing: {}",
+                "ID: {}\nName: {}\nCompany: {}\nStatus: {}\n{}",
                 view.lead_id,
                 view.name,
                 view.company,
                 view.status.as_str(),
-                view.missing.clone().unwrap_or_else(|| "Nothing".into())
+                view.missing
+                    .clone()
+                    .unwrap_or_else(|| "Nothing is missing.".into())
             );
             Answer::new(view, &["pipeline lead list"], text)
         }
@@ -1775,41 +1749,25 @@ fn cmd_budget(command: BudgetCommand) -> Result<Answer> {
                 Answer::new(view, &["pipeline budget approve ID USD"], text)
             }
         }
-        BudgetCommand::Approve {
-            bet,
-            usd,
-            user_said,
-        } => {
+        BudgetCommand::Approve { bet, usd } => {
             let micro = crate::rules::parse_usd(&usd)?;
-            let via = match user_said {
-                Some(words) => {
-                    if words.trim().is_empty() {
-                        return Err(usage("Pass the person's exact words with --user-said."));
-                    }
-                    words
-                }
-                None if io::stdin().is_terminal() => {
-                    let ok = confirm(&format!("Approve a budget of up to ${usd} for {bet}?"))?;
-                    if !ok {
-                        return Err(Error::new(
-                            Kind::NeedsPerson,
-                            "needs_person",
-                            "No approval was given.",
-                        ));
-                    }
-                    "terminal".to_string()
-                }
-                None => {
-                    return Err(Error::new(
-                        Kind::NeedsPerson,
-                        "needs_person",
-                        "A person must approve a budget. Run in a terminal or pass --user-said with their exact words.",
-                    ));
-                }
-            };
+            if !io::stdin().is_terminal() {
+                return Err(Error::new(
+                    Kind::NeedsPerson,
+                    "needs_person",
+                    "Only a person can approve a budget. Ask them to use the dashboard, or to run this command in their own terminal.",
+                ));
+            }
+            if !confirm(&format!("Approve a budget of up to ${usd} for {bet}?"))? {
+                return Err(Error::new(
+                    Kind::NeedsPerson,
+                    "needs_person",
+                    "No approval was given.",
+                ));
+            }
             let mut s = open_store()?;
             let campaign = resolve_campaign(&mut s, &bet)?;
-            let view = service::approve_budget(&mut s, campaign, micro, &via)?;
+            let view = service::approve_budget(&mut s, campaign, micro, "terminal")?;
             let text = format!(
                 "Approved {} for bet {}.",
                 usd_text(view.approved_micro),
@@ -2150,7 +2108,7 @@ fn cmd_doctor() -> Result<Answer> {
         Ok(version) => checks.push(Check {
             name: "treg",
             ok: true,
-            detail: format!("treg {version} is available."),
+            detail: format!("{version} is available."),
             fix: String::new(),
         }),
         Err(error) => {
@@ -2454,7 +2412,7 @@ fn looks_like_legacy_data(folder: &Path) -> bool {
     false
 }
 
-fn setup_profile(s: &mut Store) -> Result<()> {
+fn setup_profile(s: &mut Store) -> Result<i64> {
     println!("Welcome to Sales Pipeline 2.0. Let's create your profile.");
     let name = prompt("Profile name (for example, My agency)")?;
     let name = if name.is_empty() {
@@ -2481,12 +2439,12 @@ fn setup_profile(s: &mut Store) -> Result<()> {
     };
     let profile = service::create_profile(s, new)?;
     println!("Created profile {} ({}).", clean(&profile.name), profile.id);
-    Ok(())
+    Ok(profile.id)
 }
 
 fn report_treg() {
     match find_treg().and_then(|client| client.check()) {
-        Ok(version) => println!("treg {} is ready.", clean(&version)),
+        Ok(version) => println!("{} is ready.", clean(&version)),
         Err(_) => println!(
             "treg was not found. Install it from https://treg.to/llms.txt when you need research."
         ),
@@ -2602,7 +2560,10 @@ fn interactive_reply(s: &mut Store, profile: i64) -> Result<Answer> {
         )
     });
     if waiting.is_empty() {
-        println!("No one is waiting for a reply.");
+        return Ok(Answer {
+            output: Output::success(json!({}), &["pipeline today"])?,
+            text: "Nobody is waiting for a reply, so there is none to log.".into(),
+        });
     } else {
         let rows: Vec<Vec<String>> = waiting
             .into_iter()
@@ -2659,14 +2620,15 @@ fn interactive_profile(s: &mut Store, profiles: &[crate::model::ProfileView]) ->
     for profile in profiles {
         heading.push_str(&format!("  {}  {}\n", profile.id, profile.name));
     }
-    heading.push_str("\nEnter a profile number, or n for a new profile.");
+    heading.push_str("\nEnter a profile number, or n for a new profile");
     let choice = prompt(&heading)?;
     if choice.eq_ignore_ascii_case("n") {
-        setup_profile(s)?;
+        let id = setup_profile(s)?;
+        let view = service::switch_profile(s, id)?;
         report_treg();
         return Ok(Answer {
-            output: Output::success(json!({}), &["pipeline status"])?,
-            text: "Created a profile.".into(),
+            output: Output::success(&view, &["pipeline status"])?,
+            text: format!("Switched to {}.", view.name),
         });
     }
     let id = choice

@@ -22,13 +22,15 @@ wording and behaviour. The dashboard is plain HTML, CSS and JavaScript in `web/`
 | Releases, Places, Market | later stages | Not built yet |
 
 The top bar has the profile, the week's counts and whether an agent is listening, working or away.
-A person opens in a side panel.
+Selecting a name on the board or in Contacts opens the person in a side panel.
 
 ## Behaviour
 
 - There is no send button. Copy includes the lines the country requires. Country checks are shown, not copied.
 - The country guidance says it is not legal advice.
-- Today moves to the next person after each action and offers Undo.
+- Today moves to the next person after a message is sent, snoozed or skipped, and offers Undo. The person on
+  screen stays there after copying, saving or asking Claude, and when the list changes by itself.
+- A budget is approved here or in a terminal, never by an agent.
   Keys: J and K move, C copies, S marks sent, H snoozes, X skips.
 - Agent changes appear without a reload.
 - Works with a keyboard, a screen reader, reduced motion and at phone width. Loads nothing from the internet.

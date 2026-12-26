@@ -1291,27 +1291,19 @@ fn the_command_cannot_correct_an_opt_out_without_the_person() {
     let ines = service::add_contact(&mut s, a, verified("Ines Fabre", DOMAIN, INES)).unwrap();
     let ines = ines.row.person_id;
     service::opt_out(&mut s, ines, TODAY).unwrap();
-    let run = |more: &[&str]| {
+    let run = || {
         std::process::Command::new(env!("CARGO_BIN_EXE_pipeline"))
             .args(["--json", "contact", "correct-optout", &ines.to_string()])
             .arg("Logged for the wrong person")
-            .args(more)
             .env("PIPELINE_HOME", dir.path())
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap()
     };
     let before = dump(s.read());
-    let output = run(&[]);
+    let output = run();
     assert_eq!(output.status.code(), Some(3), "{output:?}");
-    assert!(!run(&["--user-said", " "]).status.success());
     assert_eq!(dump(s.read()), before);
-
-    let words = "Yes, that was a different Ines";
-    let output = run(&["--user-said", words]);
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert!(!blocked(&s, DOMAIN) && !blocked(&s, INES));
-    assert!(says(&s, words));
 }
 
 #[test]

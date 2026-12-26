@@ -107,7 +107,7 @@ There is no numeric score.
 
 - The user can move a lead to any status from the detail view, the board or the command line, with two exceptions: a lead cannot become Ready while an essential item is missing, and an opt-out cannot be undone by changing status.
 - Moving to Replied, Meeting, Supported, Snoozed or Closed asks one follow-up question.
-- Every change can be undone. Reversing an opt-out requires a separate, explicit correction command that records a reason.
+- The last thing a person did to a lead or message can be undone. An opt-out, a bounce, a budget, a change to a bet and a deletion cannot. Reversing an opt-out requires a separate correction command, run by a person in a terminal, that records a reason.
 - Winning records a deal value and currency.
 
 ### Follow-ups
@@ -141,7 +141,7 @@ A recipe is a named sequence of lookups:
 | Recipe | Produces |
 |---|---|
 | Find companies | Companies matching a bet, using industry, country, size and technology filters |
-| Find reasons | Hiring, funding, news, technology, reviews, ads and company posts |
+| Find reasons | Hiring, news, reviews and ads. Funding, technology and company posts are not looked up yet |
 | Find people | Several people in the right roles |
 | Find and check emails | An address and its check result |
 | Find places | Artists, channels, creators, podcasts and submission pages |
@@ -150,7 +150,7 @@ A recipe is a named sequence of lookups:
 **Cost control**
 
 1. Before a recipe runs, the program reads current prices and shows a likely and a maximum cost.
-2. The user approves a budget once per campaign or study, in the dashboard or by saying so to the agent. The agent may not approve one on its own.
+2. The user approves a budget once per campaign or study, in the dashboard or in a terminal. The agent cannot approve one.
 3. Free and cheaper sources go first. Each call carries a price ceiling, and a recipe stops when the budget would be exceeded.
 4. Amounts are stored as whole millionths of a dollar.
 
@@ -211,7 +211,7 @@ The approved mockup is [2026-12-26-dashboard-mockup.html](2026-12-26-dashboard-m
 
 - Selecting a person or place opens a panel with their role, industry, size, location, email check, source, our view, every campaign they were part of, and a dated history of messages and replies.
 - The panel offers: open or request a message, use in another bet, log a reply or call, snooze, refresh details, ask Claude, do not contact, and delete data.
-- Today moves to the next person after each action and offers Undo. Keys: J and K move, C copies, S marks sent, H snoozes, X skips.
+- Today moves to the next person after a message is sent, snoozed or skipped, and offers Undo. Copying, saving and asking Claude keep the person on screen. Keys: J and K move, C copies, S marks sent, H snoozes, X skips.
 - Changes made by the agent appear without reloading the page.
 - The font is embedded. The page loads nothing from the internet.
 - It must work with a keyboard, a screen reader, reduced motion, and at phone width.
@@ -227,7 +227,7 @@ The approved mockup is [2026-12-26-dashboard-mockup.html](2026-12-26-dashboard-m
 The top bar shows whether an agent is listening, working or not connected. With none connected, requests wait and the button says so. A request left unfinished for 10 minutes returns to the queue. A request cannot approve a budget or mark a message sent.
 
 - **Claude Code:** `listen` runs in the background, so the conversation stays usable. It is restarted when it expires. A prototype confirmed that a browser click reaches an open session this way.
-- **Codex:** `listen` runs in the foreground as a dashboard mode, so the user cannot chat at the same time. This is untested and must be proven early in Stage 1. If it fails, requests wait until the user asks Codex to process them.
+- **Codex:** `listen` runs in the foreground as a dashboard mode, so the user cannot chat at the same time. A test showed that Codex can wait this way for 24 minutes.
 
 ## 12. Installing and using the program
 

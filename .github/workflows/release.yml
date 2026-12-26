@@ -4,6 +4,9 @@ on:
   push:
     tags:
       - 'v2.*'
+    # A trial run: builds every archive and publishes nothing.
+    branches:
+      - 'release-test/**'
 
 permissions:
   contents: read
@@ -38,6 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Check tag matches Cargo.toml
+        if: github.ref_type == 'tag'
         shell: bash
         run: |
           set -euo pipefail
@@ -148,6 +152,7 @@ jobs:
 
   publish:
     name: Publish release
+    if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-latest
     permissions:

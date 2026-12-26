@@ -316,11 +316,7 @@ fn long_text_options_are_documented() {
     assert!(stdout.contains("--from"), "{stdout}");
     let output = run(home.path(), &["budget", "approve", "--help"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("--user-said"), "{stdout}");
-    assert!(
-        stdout.contains("--user-said 'Approve $3 for this bet.'"),
-        "{stdout}"
-    );
+    assert!(!stdout.contains("--user-said"), "{stdout}");
 }
 
 #[test]

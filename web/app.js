@@ -975,7 +975,9 @@ function boardCard(card) {
     draggable: 'true',
     'data-id': String(card.lead_id)
   });
-  article.append(el('b', {}, card.name));
+  const name = el('button', { type: 'button', class: 'name' }, card.name);
+  name.addEventListener('click', () => openContact(card.person_id));
+  article.append(name);
   article.append(el('div', {}, [card.company, card.city].filter(Boolean).join(', ')));
   if (card.missing) article.append(el('p', { class: 'warnb' }, card.missing));
   else article.append(el('p', {}, card.next_step || 'No next step set.'));
@@ -2265,8 +2267,6 @@ async function reloadContacts() {
 }
 
 async function exportExcel() {
-  const btn = $('#export');
-  const original = 'Export to Excel';
   try {
     const res = await fetch('/api/export.xlsx', { credentials: 'omit', headers: authHeaders() });
     noteSignedOut(res);
@@ -2287,10 +2287,8 @@ async function exportExcel() {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    btn.textContent = 'Excel file ready';
     toast('Excel file ready');
   } catch (e) {
-    btn.textContent = original;
     toast(e.message || 'Could not export.');
   }
 }

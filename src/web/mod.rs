@@ -136,6 +136,9 @@ pub async fn serve(state: AppState, port: Option<u16>) -> Result<()> {
             "The browser could not be opened. Run pipeline open again from a desktop session."
         );
     }
+    eprintln!(
+        "The dashboard is running at http://127.0.0.1:{actual}. Press Ctrl+C here to stop it."
+    );
 
     let token = state.token.clone();
     let app = router(state);

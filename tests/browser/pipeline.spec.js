@@ -860,3 +860,13 @@ test('after a 401, switching the profile keeps unsaved text', async ({ page, app
   await expect(message(page)).toHaveText('Unsaved text that must stay.');
   await expect(page.locator('#notice')).toHaveText('Open the dashboard with: pipeline open');
 });
+
+test('a name on the board opens the contact', async ({ page, app }) => {
+  await open(page, app);
+  await nav(page, 'Pipeline');
+  const name = page.locator('#pipe .k .name').first();
+  const text = await name.textContent();
+  await name.click();
+  await expect(page.getByRole('dialog').first()).toBeVisible();
+  expect(text).not.toBe('');
+});

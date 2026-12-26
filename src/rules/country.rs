@@ -94,6 +94,28 @@ pub fn needs_source(rule: Option<&CountryRule>) -> bool {
     lines(rule).iter().any(|line| line.contains("{source}"))
 }
 
+/// The name used in the rules, for the short forms people and lookups write.
+fn full_name(country: &str) -> &str {
+    let country = country.trim();
+    match country.to_ascii_uppercase().as_str() {
+        "UK" | "U.K." | "GB" | "GREAT BRITAIN" => "United Kingdom",
+        "US" | "U.S." | "USA" | "U.S.A." | "UNITED STATES OF AMERICA" => "United States",
+        "THE NETHERLANDS" | "NL" => "Netherlands",
+        "DE" => "Germany",
+        "DK" => "Denmark",
+        "ES" => "Spain",
+        "FI" => "Finland",
+        "FR" => "France",
+        "IE" => "Ireland",
+        "IN" => "India",
+        "IT" => "Italy",
+        "LU" => "Luxembourg",
+        "NO" => "Norway",
+        "SE" => "Sweden",
+        _ => country,
+    }
+}
+
 impl CountryRules {
     /// The rules built into the program.
     pub fn shipped() -> &'static CountryRules {
@@ -111,6 +133,7 @@ impl CountryRules {
         } else {
             AddressKind::Generic
         };
+        let country = full_name(country);
         self.rules
             .iter()
             .find(|rule| rule.country.eq_ignore_ascii_case(country) && rule.address == address)
@@ -160,6 +183,19 @@ mod tests {
         assert!(rules.rule("ireland", true).is_some());
         assert!(rules.rule("Ireland", false).is_none());
         assert!(rules.rule("Atlantis", true).is_none());
+    }
+
+    #[test]
+    fn short_country_names_find_the_same_rule() {
+        let rules = CountryRules::shipped();
+        for (short, full) in [
+            ("UK", "United Kingdom"),
+            (" usa ", "United States"),
+            ("de", "Germany"),
+        ] {
+            assert_eq!(rules.rule(short, true).unwrap().country, full);
+        }
+        assert!(rules.rule("Irland", true).is_none());
     }
 
     #[test]

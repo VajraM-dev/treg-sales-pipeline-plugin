@@ -4,7 +4,8 @@ Find the right people to contact, say something relevant, follow up, and learn w
 conversations. Claude Code or Codex does the research and writing. A local dashboard lets you read the
 results and act on them. It never sends anything: you copy each message and send it yourself.
 
-**Version 2.0.0 is not published yet.** The install commands below will work once it is.
+**Version 2.0.0 is not published yet.** The download commands below will work once it is. Until then,
+[build it from source](#build-from-source).
 
 Country rules for cold email are guidance, not legal advice. Check them yourself before you send.
 
@@ -32,6 +33,17 @@ for `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-musl` o
 
 `pipeline update` installs the newest version. `pipeline uninstall` removes the program and keeps your data.
 
+### Build from source
+
+Needs [Rust](https://rustup.rs) 1.92 or later. From a copy of this repository:
+
+```sh
+cargo install --path . --locked --bin pipeline
+pipeline doctor
+```
+
+Run it again to update. Remove it with `cargo uninstall sales-pipeline`, which keeps your data.
+
 ### With Claude Code or Codex
 
 From a copy of this repository:
@@ -49,6 +61,22 @@ codex plugin add sales-pipeline@sales-tools
 Start a new session and ask it to set up Sales Pipeline. It tells you before installing the program.
 The skills are `setup`, `find` and `write`.
 
+## Your first campaign
+
+1. **Profile.** Say who is selling: name, signature and postal address. Some countries require the address.
+2. **Bet.** One idea to test: a kind of company, its problem, who owns that problem, your offer and the
+   countries. The agent can suggest one with evidence.
+3. **Budget.** The agent shows the likely and the maximum cost. You approve an amount on the Bets page, or with
+   `pipeline budget approve <bet> <usd>` in your own terminal. The agent cannot approve it. Then start the bet.
+4. **Research.** The agent finds companies, reasons to write now, people and checked email addresses. Each lead
+   gets a fit with a reason. What is missing is shown.
+5. **Write.** The agent drafts. You read and edit each message on the Today page.
+6. **Send.** Copy the message, send it from your own mailbox, then press "I sent it".
+7. **Follow up.** Today shows who to answer and who needs a follow-up: after 4 working days, then after 5 more.
+8. **Learn.** From 50 people contacted, review the bet: keep it, change it or stop.
+
+To use the "Ask Claude" buttons, tell the agent to listen for dashboard requests.
+
 ## Use it without an agent
 
 ```sh
@@ -56,8 +84,8 @@ pipeline open
 pipeline open --demo
 ```
 
-The first opens your dashboard. The second shows invented data. You can read, copy, mark as sent, log
-replies, change status and export. New research and writing need an agent.
+The first opens your dashboard. The second shows invented data. Press Ctrl+C in the terminal to stop it.
+You can read, copy, mark as sent, log replies, change status and export. New research and writing need an agent.
 
 ## Menu
 
@@ -78,12 +106,25 @@ installation and explains each fix.
 ## Paid research
 
 Lookups use your own [Treg](https://treg.to/llms.txt) sign-in. You see the likely and maximum cost and
-approve a budget first. Everything else works without Treg.
+approve a budget first. Each bet has its own budget, and a lookup that could go over it does not run.
+Everything else works without Treg.
+
+## Opt-outs
+
+When someone asks you to stop, log the reply as an opt-out. It blocks the person and their company in every
+profile. Only a person can lift it, in a terminal, with a reason:
+
+```sh
+pipeline contact correct-optout <contact> "Logged for the wrong person"
+```
+
+A bounced address blocks only that address.
 
 ## Your data
 
 It stays on your computer, in one database in your system's application data folder. Set
-`PIPELINE_HOME` to use another folder. `pipeline import --from <folder>` brings in 1.x agency data and
+`PIPELINE_HOME` to use another folder. Deleting a contact removes their details, messages and history. If
+they opted out, a one-way code of their address is kept, so they are not contacted again. `pipeline import --from <folder>` brings in 1.x agency data and
 leaves the old folder unchanged.
 
 ## Music releases
