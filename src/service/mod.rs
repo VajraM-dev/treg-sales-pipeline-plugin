@@ -586,6 +586,7 @@ pub(crate) fn view_lead_for(
     };
     let usable = rules::usable_email(&person, &routes, &rules);
     let chosen_id = usable.map(|route| route.id);
+    let email = usable.map(|route| route.value.clone());
     let rule =
         usable.and_then(|route| rules.rule(&person.country, rules::is_named_address(&route.value)));
     let checks = match rule {
@@ -690,6 +691,7 @@ pub(crate) fn view_lead_for(
         guess: lead.guess.clone(),
         signal,
         reason_now,
+        email,
         routes,
         reply,
         message,

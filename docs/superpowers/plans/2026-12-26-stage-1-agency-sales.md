@@ -222,6 +222,7 @@ impl TregCommand { pub fn find(path: &OsStr) -> Result<TregCommand>; }     // pa
 // service: every function takes &mut Store and returns serializable views
 pub fn today(s, profile, today) -> Result<TodayView>;
 pub fn board(s, profile) -> Result<BoardView>;
+pub fn lead(s, lead_id, today) -> Result<LeadView>;
 pub fn change_status(s, lead_id, to, detail, today) -> Result<LeadView>;
 pub fn save_message(s, lead_id, body, fact_text) -> Result<LeadView>;
 pub fn mark_sent(s, lead_id, today) -> Result<LeadView>;
@@ -312,6 +313,7 @@ The server binds `127.0.0.1`, port 4777 or the next free one. `GET /?t=<token>` 
 | GET `/api/state` | | revision, profiles, week counts, agent state |
 | GET `/api/today`, `/api/board`, `/api/bets` | | matching service |
 | GET `/api/contacts?q=&filter=&page=`, `/api/contacts/{id}` | | `contacts`, `contact` |
+| GET `/api/leads/{id}` | | `lead`, one `LeadView` |
 | POST `/api/profile` | `{"id"}` | switch profile |
 | POST `/api/leads/{id}/status` | `{"to","detail"}` | `change_status` |
 | POST `/api/leads/{id}/message` | `{"body"}` | `save_message` |

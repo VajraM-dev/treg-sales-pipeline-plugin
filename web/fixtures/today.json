@@ -43,6 +43,7 @@
           "consent_on": null
         }
       ],
+      "email": "ines@bluefen.example",
       "reply": {
         "text": "Interesting timing. Before we talk, how does this deal with refund requests? Those are the messy ones.",
         "at": "2027-01-11T14:20:00Z"
@@ -125,6 +126,7 @@
           "consent_on": null
         }
       ],
+      "email": "owen@kestrelfoods.example",
       "reply": null,
       "message": {
         "kind": "followup",
@@ -211,6 +213,7 @@
           "consent_on": null
         }
       ],
+      "email": "mara@harbourpine.example",
       "reply": null,
       "message": {
         "kind": "first",
@@ -288,6 +291,7 @@
           "consent_on": null
         }
       ],
+      "email": "tom@aldersupply.example",
       "reply": null,
       "message": {
         "kind": "first",

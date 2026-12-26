@@ -489,6 +489,8 @@ pub struct LeadView {
     /// True when the signal is 0 to 90 days old.
     pub reason_now: bool,
     pub routes: Vec<Route>,
+    /// The address that may be written to, from `rules::usable_email`.
+    pub email: Option<String>,
     /// Their newest reply, while it is unanswered.
     pub reply: Option<ReplyView>,
     pub message: Option<MessageView>,
