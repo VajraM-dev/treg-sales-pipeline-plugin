@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::{HeaderValue, StatusCode, Uri, header};
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::extract::{DefaultBodyLimit, Path};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router, middleware};
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,19 @@ pub struct AppState {
     pub token: String,
     /// The port in use, for the Host and Origin checks. `serve` sets it.
     pub port: u16,
+    /// Codes that were not used yet, and when they were made.
+    codes: Arc<Mutex<Vec<(String, tokio::time::Instant)>>>,
+}
+
+impl AppState {
+    pub fn new(store: Arc<Mutex<Store>>, token: String, port: u16) -> Self {
+        Self {
+            store,
+            token,
+            port,
+            codes: Arc::default(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -47,14 +60,16 @@ struct ServerFile {
 }
 
 pub fn router(state: AppState) -> Router {
-    let routes: Router<AppState> = Router::new()
+    let mut routes: Router<AppState> = Router::new()
         .route("/", get(root))
         .route("/app.css", get(css))
         .route("/app.js", get(js))
         .route("/font.woff2", get(font))
-        .route("/fixtures/{name}", get(fixture))
         .merge(api::routes())
         .fallback(not_found);
+    if cfg!(debug_assertions) {
+        routes = routes.route("/fixtures/{name}", get(fixture));
+    }
     routes
         .with_state(state.clone())
         .layer(DefaultBodyLimit::max(64 * 1024))
@@ -76,33 +91,7 @@ pub(super) fn failure_response(status: StatusCode, error: &Error) -> Response {
     (status, Json(output)).into_response()
 }
 
-pub(super) fn query_param<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
-    query?.split('&').find_map(|part| {
-        let (name, value) = match part.split_once('=') {
-            Some(pair) => pair,
-            None => (part, ""),
-        };
-        (name == key).then_some(value)
-    })
-}
-
-async fn root(State(state): State<AppState>, uri: Uri) -> Response {
-    if let Some(given) = query_param(uri.query(), "t") {
-        if !auth::token_matches(&state.token, given) {
-            let error = Error::new(Kind::Usage, "usage", auth::OPEN_ADDRESS_MESSAGE);
-            return failure_response(StatusCode::UNAUTHORIZED, &error);
-        }
-        let cookie = format!(
-            "{}={}; HttpOnly; SameSite=Strict; Path=/",
-            auth::cookie_name(state.port),
-            state.token
-        );
-        let mut response = Redirect::to("/").into_response();
-        if let Ok(value) = HeaderValue::from_str(&cookie) {
-            response.headers_mut().insert(header::SET_COOKIE, value);
-        }
-        return response;
-    }
+async fn root() -> Response {
     asset(INDEX, "text/html; charset=utf-8")
 }
 
@@ -165,12 +154,7 @@ pub async fn serve(state: AppState, port: Option<u16>) -> Result<()> {
         save_server(actual, &state.token)?;
     }
 
-    let link = format!("http://127.0.0.1:{actual}/?t={}", state.token);
-    if cfg!(debug_assertions)
-        && let Some(path) = std::env::var_os("PIPELINE_BROWSER_FILE").filter(|p| !p.is_empty())
-    {
-        write_private(std::path::Path::new(&path), &link)?;
-    } else if open::that(&link).is_err() {
+    if show(&start_address(actual, &auth::new_code(&state)?)).is_err() {
         eprintln!(
             "The browser could not be opened. Run pipeline open again from a desktop session."
         );
@@ -195,6 +179,16 @@ pub async fn serve(state: AppState, port: Option<u16>) -> Result<()> {
     })
 }
 
+/// Opens a start address in the browser. Debug builds can write it to a file instead, for tests.
+pub fn show(address: &str) -> Result<()> {
+    if cfg!(debug_assertions)
+        && let Some(path) = std::env::var_os("PIPELINE_BROWSER_FILE").filter(|p| !p.is_empty())
+    {
+        return write_private(std::path::Path::new(&path), address);
+    }
+    Ok(open::that(address)?)
+}
+
 async fn bind(port: Option<u16>) -> Result<tokio::net::TcpListener> {
     if let Some(port) = port {
         return Ok(tokio::net::TcpListener::bind(("127.0.0.1", port)).await?);
@@ -213,7 +207,7 @@ async fn bind(port: Option<u16>) -> Result<tokio::net::TcpListener> {
     ))
 }
 
-/// The address, with its token, of a server that is already running.
+/// A new start address of a server that is already running.
 pub fn running() -> Result<Option<String>> {
     let path = server_file_path()?;
     let text = match std::fs::read_to_string(&path) {
@@ -221,38 +215,56 @@ pub fn running() -> Result<Option<String>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    let Ok(file) = serde_json::from_str::<ServerFile>(&text) else {
+    let address = serde_json::from_str::<ServerFile>(&text)
+        .ok()
+        .filter(|file| reachable(file.port))
+        .and_then(|file| launch(file.port, &file.token));
+    if address.is_none() {
         let _ = std::fs::remove_file(&path);
-        return Ok(None);
-    };
-    if !reachable(file.port) {
-        let _ = std::fs::remove_file(&path);
-        return Ok(None);
     }
-    Ok(Some(format!(
-        "http://127.0.0.1:{}/?t={}",
-        file.port, file.token
-    )))
+    Ok(address)
 }
 
+fn start_address(port: u16, code: &str) -> String {
+    format!("http://127.0.0.1:{port}/#c={code}")
+}
+
+/// Whether our server answers on `port`. Sends no token, because another program may be there.
 fn reachable(port: u16) -> bool {
+    let request =
+        format!("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    ask(port, &request).is_some_and(|text| {
+        let status = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1));
+        status == Some("401") && text.contains(auth::OPEN_ADDRESS_MESSAGE)
+    })
+}
+
+/// Asks our running server for a new code.
+fn launch(port: u16, token: &str) -> Option<String> {
+    let request = format!(
+        "POST /api/launch HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n\
+         X-Pipeline: 1\r\nX-Pipeline-Token: {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let text = ask(port, &request)?;
+    let (_, body) = text.split_once("\r\n\r\n")?;
+    let answer: serde_json::Value = serde_json::from_str(body).ok()?;
+    let code = answer["data"]["code"].as_str()?;
+    let valid = code.len() == 64 && code.bytes().all(|b| b.is_ascii_hexdigit());
+    valid.then(|| start_address(port, code))
+}
+
+fn ask(port: u16, request: &str) -> Option<String> {
     use std::io::{Read, Write};
 
     let timeout = Duration::from_millis(500);
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&addr, timeout) else {
-        return false;
-    };
-    if stream.set_read_timeout(Some(timeout)).is_err()
-        || stream.set_write_timeout(Some(timeout)).is_err()
-    {
-        return false;
-    }
-    let request =
-        format!("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
-    if stream.write_all(request.as_bytes()).is_err() {
-        return false;
-    }
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, timeout).ok()?;
+    stream.set_read_timeout(Some(timeout)).ok()?;
+    stream.set_write_timeout(Some(timeout)).ok()?;
+    stream.write_all(request.as_bytes()).ok()?;
     let mut response = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
@@ -261,19 +273,14 @@ fn reachable(port: u16) -> bool {
             Ok(n) => {
                 response.extend_from_slice(&chunk[..n]);
                 if response.len() > 1 << 20 {
-                    return false;
+                    return None;
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return false,
+            Err(_) => return None,
         }
     }
-    let text = String::from_utf8_lossy(&response);
-    let status = text
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1));
-    status == Some("401") && text.contains(auth::OPEN_ADDRESS_MESSAGE)
+    Some(String::from_utf8_lossy(&response).into_owned())
 }
 
 fn server_file_path() -> Result<PathBuf> {
@@ -332,64 +339,29 @@ fn remove_server(token: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::{Request, StatusCode};
-    use tower::ServiceExt;
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    const PORT: u16 = 4777;
 
     #[tokio::test]
-    async fn cookie_is_named_for_the_port() {
+    async fn launch_gets_a_start_address_only_with_the_token() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("pipeline.db")).unwrap();
-        let app = router(AppState {
-            store: Arc::new(Mutex::new(store)),
-            token: TOKEN.into(),
-            port: PORT,
-        });
-        let host = format!("127.0.0.1:{PORT}");
-        let start = format!("/?t={TOKEN}");
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri(&start)
-                    .header("host", &host)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .unwrap();
-        assert!(response.status().is_redirection());
-        let set_cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
-        let expected = format!("{}={TOKEN};", auth::cookie_name(PORT));
-        assert_eq!(expected, format!("pipeline_{PORT}={TOKEN};"));
-        assert!(set_cookie.starts_with(&expected), "{set_cookie}");
-
-        let get = |cookie: String| {
-            let request = Request::builder()
-                .method("GET")
-                .uri("/api/state")
-                .header("host", &host)
-                .header("cookie", cookie)
-                .body(Body::empty())
-                .unwrap();
-            let app = app.clone();
-            async move { app.oneshot(request).await.unwrap().status() }
-        };
-        assert_ne!(
-            get(format!("pipeline_{PORT}={TOKEN}")).await,
-            StatusCode::UNAUTHORIZED
-        );
-        assert_eq!(
-            get(format!("pipeline={TOKEN}")).await,
-            StatusCode::UNAUTHORIZED
-        );
-        assert_eq!(
-            get(format!("pipeline_{}={TOKEN}", PORT + 1)).await,
-            StatusCode::UNAUTHORIZED
-        );
+        let port = listener.local_addr().unwrap().port();
+        let state = AppState::new(Arc::new(Mutex::new(store)), TOKEN.into(), port);
+        tokio::spawn(async move { axum::serve(listener, router(state)).await });
+        tokio::task::spawn_blocking(move || {
+            assert!(reachable(port));
+            assert_eq!(launch(port, "wrong"), None);
+            let first = launch(port, TOKEN).unwrap();
+            assert!(first.starts_with(&start_address(port, "")), "{first}");
+            assert!(!first.contains(TOKEN));
+            assert_ne!(launch(port, TOKEN).unwrap(), first);
+        })
+        .await
+        .unwrap();
     }
 
     fn answer(status: &str, body: &str) -> String {

@@ -23,7 +23,7 @@ const HOSTILE_NAME: &str = "<img src=x onerror=alert(1)>";
 struct Site {
     app: Router,
     store: Arc<Mutex<Store>>,
-    cookie: String,
+    token: String,
     ids: Ids,
     bet: i64,
     _dir: TempDir,
@@ -46,10 +46,42 @@ async fn send(
     let response = app.clone().oneshot(request).await.unwrap();
     let (parts, body) = response.into_parts();
     let body = to_bytes(body, 1 << 20).await.unwrap().to_vec();
+    // No answer sets a cookie, and only the exchange of a code shows the token.
+    assert!(!parts.headers.contains_key("set-cookie"), "{path}");
+    if !(path == "/api/session" && parts.status == StatusCode::OK) {
+        let text = format!("{:?}{}", parts.headers, String::from_utf8_lossy(&body));
+        assert!(!text.contains(TOKEN), "{path} shows the token");
+    }
     (parts.status, parts.headers, body)
 }
 
-/// A server with one Ready lead, and the cookie a browser gets from the start address.
+/// What the page sends to exchange a code. It has no token yet.
+const SIGN_IN: [(&str, &str); 4] = [
+    ("host", HOST),
+    ("origin", ORIGIN),
+    ("x-pipeline", "1"),
+    ("content-type", "application/json"),
+];
+
+async fn exchange(app: &Router, headers: &[(&str, &str)], code: &str) -> (StatusCode, Value) {
+    let body = json!({"code": code}).to_string();
+    let (status, _, body) = send(app, "POST", "/api/session", headers, &body).await;
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+/// A code from a running server, as a second `pipeline open` gets it.
+async fn new_code(app: &Router) -> String {
+    let mut headers = SIGN_IN.to_vec();
+    headers.push(("x-pipeline-token", TOKEN));
+    let (status, _, body) = send(app, "POST", "/api/launch", &headers, "").await;
+    assert_eq!(status, StatusCode::OK);
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    let code = body["data"]["code"].as_str().unwrap().to_owned();
+    assert_eq!(code.len(), 64);
+    code
+}
+
+/// A server with one Ready lead, and the token a browser gets for a code.
 async fn site() -> Site {
     let Db { mut s, dir } = db();
     let a = profile(&mut s, "A");
@@ -63,26 +95,15 @@ async fn site() -> Site {
     let ids = lead(&mut s, a, bet, new);
     make_ready(&mut s, ids.lead).unwrap();
     let store = Arc::new(Mutex::new(s));
-    let app = router(AppState {
-        store: store.clone(),
-        token: TOKEN.into(),
-        port: 4777,
-    });
+    let app = router(AppState::new(store.clone(), TOKEN.into(), 4777));
 
-    let start = format!("/?t={TOKEN}");
-    let (status, headers, _) = send(&app, "GET", &start, &[("host", HOST)], "").await;
-    assert!(status.is_redirection(), "{status}");
-    assert_eq!(headers["location"], "/");
-    let cookie = headers["set-cookie"].to_str().unwrap();
-    assert!(
-        cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"),
-        "{cookie}"
-    );
-    let cookie = cookie.split(';').next().unwrap().to_owned();
+    let (status, answer) = exchange(&app, &SIGN_IN, &new_code(&app).await).await;
+    assert_eq!(status, StatusCode::OK);
+    let token = answer["data"]["token"].as_str().unwrap().to_owned();
     Site {
         app,
         store,
-        cookie,
+        token,
         ids,
         bet,
         _dir: dir,
@@ -94,7 +115,7 @@ impl Site {
     fn headers(&self) -> Vec<(&str, &str)> {
         vec![
             ("host", HOST),
-            ("cookie", &self.cookie),
+            ("x-pipeline-token", &self.token),
             ("origin", ORIGIN),
             ("x-pipeline", "1"),
             ("content-type", "application/json"),
@@ -125,9 +146,13 @@ async fn requests_without_every_proof_are_refused() {
         headers.extend(value.map(|v| (name, v)));
         headers
     };
+    let cookie = format!("pipeline_4777={TOKEN}; X-Pipeline-Token={TOKEN}");
+    let mut only_cookie = with("x-pipeline-token", None);
+    only_cookie.push(("cookie", &cookie));
     let writes = [
-        ("no cookie", with("cookie", None), 401),
-        ("wrong cookie", with("cookie", Some("pipeline=wrong")), 401),
+        ("no token", with("x-pipeline-token", None), 401),
+        ("wrong token", with("x-pipeline-token", Some("wrong")), 401),
+        ("only a cookie", only_cookie, 401),
         ("wrong host", with("host", Some("evil.example")), 403),
         ("wrong port", with("host", Some("127.0.0.1:1")), 403),
         (
@@ -145,16 +170,28 @@ async fn requests_without_every_proof_are_refused() {
         ("no header", with("x-pipeline", None), 403),
     ];
     for (name, headers, expected) in &writes {
-        for (method, path) in [("POST", &optout), ("DELETE", &person)] {
+        for (method, path) in [
+            ("POST", optout.as_str()),
+            ("DELETE", &person),
+            ("POST", "/api/launch"),
+        ] {
             let (status, ..) = send(&site.app, method, path, headers, "").await;
             assert_eq!(status.as_u16(), *expected, "{method}, {name}");
         }
-        // Reading needs only the cookie and the Host.
-        if name.contains("cookie") || name.contains("host") || name.contains("port") {
-            for path in ["/", "/api/state", "/api/contacts", "/api/export.xlsx"] {
-                let (status, ..) = send(&site.app, "GET", path, headers, "").await;
-                assert_eq!(status.as_u16(), *expected, "GET {path}, {name}");
-            }
+        // Reading needs only the token and the Host. The page itself needs only the Host.
+        let read = if name.contains("origin") || *name == "no header" {
+            200
+        } else {
+            *expected
+        };
+        for path in ["/api/state", "/api/contacts", "/api/export.xlsx"] {
+            let (status, ..) = send(&site.app, "GET", path, headers, "").await;
+            assert_eq!(status.as_u16(), read, "GET {path}, {name}");
+        }
+        let page = if read == 403 { 403 } else { 200 };
+        for path in ["/", "/app.js", "/app.css", "/font.woff2"] {
+            let (status, ..) = send(&site.app, "GET", path, headers, "").await;
+            assert_eq!(status.as_u16(), page, "GET {path}, {name}");
         }
     }
     assert_eq!(site.rows(), before, "a refused request changed something");
@@ -165,18 +202,54 @@ async fn requests_without_every_proof_are_refused() {
 }
 
 #[tokio::test]
-async fn a_wrong_token_gets_no_cookie() {
-    let site = site().await;
-    for path in ["/?t=wrong", "/?t=", "/"] {
-        let (status, headers, _) = send(&site.app, "GET", path, &[("host", HOST)], "").await;
-        assert!(status.is_client_error(), "{path}: {status}");
-        assert!(!headers.contains_key("set-cookie"), "{path}");
+async fn release_builds_do_not_serve_the_fixtures() {
+    let app = site().await.app;
+    let path = "/fixtures/state.json";
+    let (status, ..) = send(&app, "GET", path, &[("host", HOST)], "").await;
+    let expected = if cfg!(debug_assertions) { 200 } else { 404 };
+    assert_eq!(status.as_u16(), expected);
+}
+
+#[tokio::test]
+async fn a_code_works_once_and_only_for_the_page() {
+    let app = site().await.app;
+    let code = new_code(&app).await;
+    for (name, value) in [
+        ("host", "evil.example"),
+        ("origin", "http://127.0.0.1:4778"),
+        ("x-pipeline", "0"),
+    ] {
+        let mut headers = SIGN_IN.to_vec();
+        headers.retain(|(n, _)| *n != name);
+        let (status, _) = exchange(&app, &headers, &code).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "no {name}");
+        headers.push((name, value));
+        let (status, _) = exchange(&app, &headers, &code).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{name}: {value}");
     }
-    let start = format!("/?t={TOKEN}");
-    let (status, headers, _) =
-        send(&site.app, "GET", &start, &[("host", "evil.example")], "").await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(!headers.contains_key("set-cookie"));
+    for wrong in ["", "wrong", &code[..63], TOKEN] {
+        let (status, _) = exchange(&app, &SIGN_IN, wrong).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{wrong}");
+    }
+    // A second code leaves the first one alone.
+    let second = new_code(&app).await;
+    for code in [&code, &second] {
+        assert_eq!(exchange(&app, &SIGN_IN, code).await.0, StatusCode::OK);
+        let (status, _) = exchange(&app, &SIGN_IN, code).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "used twice");
+    }
+}
+
+#[tokio::test]
+async fn an_old_code_is_refused() {
+    let app = site().await.app;
+    tokio::time::pause();
+    for (seconds, expected) in [(119, StatusCode::OK), (120, StatusCode::UNAUTHORIZED)] {
+        let code = new_code(&app).await;
+        tokio::time::advance(std::time::Duration::from_secs(seconds)).await;
+        let (status, _) = exchange(&app, &SIGN_IN, &code).await;
+        assert_eq!(status, expected, "after {seconds} seconds");
+    }
 }
 
 #[tokio::test]

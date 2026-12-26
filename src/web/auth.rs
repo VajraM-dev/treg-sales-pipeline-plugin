@@ -1,24 +1,25 @@
-//! Token, cookie, Host and Origin checks, and security headers.
+//! Token, start code, Host and Origin checks, and security headers.
+
+use std::sync::PoisonError;
+use std::time::Duration;
 
 use axum::extract::{Request, State};
-use axum::http::header::{self, HeaderMap, HeaderName};
+use axum::http::header::{self, HeaderName};
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
+use tokio::time::Instant;
 
-use super::{AppState, query_param};
+use super::AppState;
 use crate::Result;
 use crate::error::{Error, Kind};
 
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; \
     connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-pub(super) const OPEN_ADDRESS_MESSAGE: &str =
-    "Open the dashboard from the address pipeline open shows.";
+pub(super) const OPEN_ADDRESS_MESSAGE: &str = "Open the dashboard with: pipeline open";
 
-pub(super) fn cookie_name(port: u16) -> String {
-    format!("pipeline_{port}")
-}
+const CODE_LIFE: Duration = Duration::from_secs(120);
 
 /// 32 random bytes as 64 lowercase hex characters.
 pub fn new_token() -> Result<String> {
@@ -52,6 +53,23 @@ pub(super) fn token_matches(expected: &str, given: &str) -> bool {
     diff == 0
 }
 
+/// A code for the start address. It works once, for `CODE_LIFE`.
+pub(super) fn new_code(state: &AppState) -> Result<String> {
+    let code = new_token()?;
+    let mut codes = state.codes.lock().unwrap_or_else(PoisonError::into_inner);
+    codes.push((code.clone(), Instant::now()));
+    Ok(code)
+}
+
+/// Whether `given` is a code that still works. It never works again.
+pub(super) fn use_code(state: &AppState, given: &str) -> bool {
+    let mut codes = state.codes.lock().unwrap_or_else(PoisonError::into_inner);
+    codes.retain(|(_, made)| made.elapsed() < CODE_LIFE);
+    let before = codes.len();
+    codes.retain(|(code, _)| !token_matches(code, given));
+    codes.len() < before
+}
+
 pub async fn check(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let mut response = match refuse(&state, &request) {
         Some(response) => response,
@@ -83,14 +101,11 @@ fn refuse(state: &AppState, request: &Request) -> Option<Response> {
         ));
     }
 
-    let start = request.method() == Method::GET
-        && request.uri().path() == "/"
-        && query_param(request.uri().query(), "t").is_some();
-    if !start {
-        let Some(cookie) = cookie_value(request.headers(), state.port) else {
-            return Some(refusal(StatusCode::UNAUTHORIZED, OPEN_ADDRESS_MESSAGE));
-        };
-        if !token_matches(&state.token, cookie) {
+    // The page and its files hold no data, and /api/session checks a code instead.
+    let path = request.uri().path();
+    if path.starts_with("/api/") && path != "/api/session" {
+        let given = header(request, HeaderName::from_static("x-pipeline-token"));
+        if !token_matches(&state.token, given.unwrap_or_default()) {
             return Some(refusal(StatusCode::UNAUTHORIZED, OPEN_ADDRESS_MESSAGE));
         }
     }
@@ -113,7 +128,7 @@ fn refuse(state: &AppState, request: &Request) -> Option<Response> {
     None
 }
 
-fn refusal(status: StatusCode, message: &'static str) -> Response {
+pub(super) fn refusal(status: StatusCode, message: &'static str) -> Response {
     let error = Error::new(Kind::Usage, "usage", message);
     super::failure_response(status, &error)
 }
@@ -123,22 +138,4 @@ fn header(request: &Request, name: HeaderName) -> Option<&str> {
         .headers()
         .get(name)
         .and_then(|value| value.to_str().ok())
-}
-
-fn cookie_value(headers: &HeaderMap, port: u16) -> Option<&str> {
-    let expected = cookie_name(port);
-    for value in headers.get_all(header::COOKIE) {
-        let Ok(text) = value.to_str() else {
-            continue;
-        };
-        for part in text.split(';') {
-            let part = part.trim();
-            if let Some((name, value)) = part.split_once('=')
-                && name.trim() == expected
-            {
-                return Some(value.trim());
-            }
-        }
-    }
-    None
 }

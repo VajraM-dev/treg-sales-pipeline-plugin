@@ -45,5 +45,7 @@ assert_cmd = "=2.2.2"
 # Turns on `fake-treg` for tests only, so `cargo test` always builds that program.
 sales-pipeline = { path = ".", features = ["fake-treg"] }
 tempfile = "=3.27.0"
+# Lets tests move the clock forward.
+tokio = { version = "=1.54.2", features = ["test-util"] }
 tower = { version = "=0.5.3", features = ["util"] }
 zip = { version = "=9.10.0", default-features = false, features = ["deflate"] }

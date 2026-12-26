@@ -20,6 +20,7 @@ const open = async (page, app) => {
   await page.goto(app.url);
   await expect(page.locator('.rail h1')).toHaveText('4 people today');
 };
+const signedOut = page => expect(page.locator('#notice')).toHaveText('Open the dashboard with: pipeline open', { timeout: 6000 });
 const nav = (page, name) => page.getByRole('navigation').getByRole('button', { name }).click();
 const heading = page => page.locator('#today .head h1');
 const message = page => page.getByRole('textbox', { name: 'Message' });
@@ -419,6 +420,50 @@ test('the page says when the server stops and recovers when it returns', async (
   await app.restart();
   await expect(page.locator('#notice')).toBeHidden({ timeout: 10000 });
   await expect(heading(page)).toHaveText('Ines Fabre-Lund');
+});
+
+test('the code leaves the address at once, and the token stays in this tab', async ({ page, context, app }) => {
+  await open(page, app);
+  const home = app.url.split('#')[0];
+  expect(page.url()).toBe(home);
+  expect(await page.evaluate(() => [document.cookie, localStorage.length, Object.values(sessionStorage)]))
+    .toEqual(['', 0, [app.token]]);
+  expect(await page.content()).not.toContain(app.token);
+  await page.reload();
+  await expect(page.locator('.rail h1')).toHaveText('4 people today');
+
+  // The code was used, so another tab gets nothing from the same address.
+  const other = await context.newPage();
+  await other.goto(app.url);
+  await signedOut(other);
+  expect(other.url()).toBe(home);
+  await expect(other.locator('body')).not.toContainText('Ines Fabre');
+});
+
+test('losing access in the middle of use keeps the text being edited', async ({ page, app }) => {
+  await open(page, app);
+  await message(page).fill('A half-written answer.');
+  await page.route('**/api/**', route => route.fulfill({ status: 401, json: { ok: false, error: { message: 'No.' } } }));
+  await signedOut(page);
+  await expect(message(page)).toHaveText('A half-written answer.');
+  await nav(page, 'Pipeline');
+  await nav(page, 'Today');
+  await signedOut(page);
+  await expect(message(page)).toHaveText('A half-written answer.');
+});
+
+test('the export sends the token', async ({ page, app }) => {
+  await open(page, app);
+  let headers;
+  await page.route('**/api/export.xlsx', route => {
+    headers = route.request().headers();
+    return route.fulfill({ body: 'x' });
+  });
+  await nav(page, 'Contacts');
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export to Excel' }).click();
+  expect((await download).suggestedFilename()).toBe('pipeline-export.xlsx');
+  expect(headers['x-pipeline-token']).toBe(app.token);
 });
 
 test('the demo label shows in the header on every page when data is invented', async ({ page, app }) => {
