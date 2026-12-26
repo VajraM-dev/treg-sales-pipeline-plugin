@@ -65,7 +65,7 @@ if [ "${#files[@]}" -gt 0 ]; then
           printf 'Private term found in %s\n' "$file" >&2
           bad=1
         fi
-      done < <(grep -IlF -e "$term" -- "${files[@]}" 2>/dev/null || true)
+      done < <(grep -IilF -e "$term" -- "${files[@]}" 2>/dev/null || true)
     done < "$private_terms"
   fi
 fi
