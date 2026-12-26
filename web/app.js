@@ -185,14 +185,46 @@ function formatUsd(micro) {
   return `${negative ? '-' : ''}$${text}`;
 }
 
-function parseDollarToMinor(input) {
-  const raw = String(input || '').trim().replace(/,/g, '').replace(/^\$/, '');
-  if (!/^\d+(\.\d{1,2})?$/.test(raw)) return null;
+const CURRENCY_DECIMALS = {
+  JPY: 0,
+  KRW: 0,
+  VND: 0,
+  CLP: 0,
+  ISK: 0,
+  KWD: 3,
+  BHD: 3,
+  OMR: 3,
+  JOD: 3,
+  TND: 3
+};
+
+function currencyDecimals(code) {
+  const upper = String(code || '').trim().toUpperCase();
+  return Object.prototype.hasOwnProperty.call(CURRENCY_DECIMALS, upper) ? CURRENCY_DECIMALS[upper] : 2;
+}
+
+function parseAmountToMinor(input, currency) {
+  const decimals = currencyDecimals(currency);
+  let raw = String(input == null ? '' : input).trim().replace(/,/g, '');
+  if (raw.startsWith('$')) raw = raw.slice(1);
+  if (!raw) return null;
+  const pattern = decimals === 0 ? /^\d+$/ : new RegExp(`^\\d+(?:\\.\\d{1,${decimals}})?$`);
+  if (!pattern.test(raw)) return null;
   const parts = raw.split('.');
-  const whole = Number(parts[0]);
-  const frac = (parts[1] || '').padEnd(2, '0');
-  if (!Number.isSafeInteger(whole)) return null;
-  return whole * 100 + Number(frac);
+  const frac = (parts[1] || '').padEnd(decimals, '0');
+  const combined = (parts[0] + frac).replace(/^0+(?=\d)/, '');
+  let minor;
+  try {
+    minor = BigInt(combined || '0');
+  } catch (e) {
+    return null;
+  }
+  if (minor > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  return Number(minor);
+}
+
+function parseDollarToMinor(input) {
+  return parseAmountToMinor(input, 'USD');
 }
 
 function fitText(fit, reason) {
@@ -743,6 +775,11 @@ function startBoardMove(leadId, to, onCancel) {
   startStatusChange(lead, to, onCancel, true);
 }
 
+function cardStatusSelect(leadId) {
+  const cardEl = $$('#pipe .k').find(node => node.dataset.id === String(leadId));
+  return cardEl ? $('select', cardEl) : null;
+}
+
 function startStatusChange(lead, to, onCancel, fromBoard) {
   if (to === lead.status) {
     if (onCancel) onCancel();
@@ -753,19 +790,21 @@ function startStatusChange(lead, to, onCancel, fromBoard) {
     if (onCancel) onCancel();
     return;
   }
+  const returnFocus = fromBoard ? () => cardStatusSelect(lead.lead_id) : null;
   if (to === 'replied') {
     openReplyDialog({
       title: 'Log a reply',
       submitLabel: 'Save reply',
       onCancel,
+      returnFocus,
       onSave: detail => applyStatusChange(lead, detail && detail.type === 'meeting' ? 'meeting' : 'replied', detail)
     });
   } else if (to === 'meeting') {
-    openMeetingDialog(lead, onCancel);
+    openMeetingDialog(lead, onCancel, returnFocus);
   } else if (to === 'snoozed') {
-    openSnoozeDialog(lead, onCancel);
+    openSnoozeDialog(lead, onCancel, returnFocus);
   } else if (to === 'closed') {
-    openClosedDialog(lead, onCancel);
+    openClosedDialog(lead, onCancel, returnFocus);
   } else {
     applyStatusChange(lead, to, { type: 'none' });
   }
@@ -929,37 +968,42 @@ function renderOpportunities(opportunities) {
 }
 
 function startBet(bet) {
-  const amount = budgetUsdString(bet);
-  if (amount) {
-    performStartBet(bet, amount);
-    return;
-  }
+  const amount = budgetUsdString(bet) || '';
   openFormDialog({
-    title: 'Start this bet',
+    title: 'Approve a budget for this bet',
     submitLabel: 'Approve and start',
+    closeLabel: 'Cancel',
     build: ({ body }) => {
-      body.append(el('p', {}, bet.evidence || 'No reason recorded yet.'));
-      const input = el('input', { id: 'sb-amount', name: 'budget_usd', placeholder: '3.00', inputmode: 'decimal', autocomplete: 'off' });
+      if (bet.evidence) body.append(el('p', {}, bet.evidence));
+      const input = el('input', {
+        id: 'sb-amount',
+        name: 'budget_usd',
+        placeholder: '3.00',
+        inputmode: 'decimal',
+        autocomplete: 'off',
+        value: amount || null
+      });
       body.append(el('label', { for: 'sb-amount' }, 'Budget in US dollars'), input);
+      body.append(el('p', { class: 'field-note' }, 'Nothing is spent until research runs, and never more than this'));
     },
     onSubmit: async () => {
       const input = $('#fd #sb-amount');
       const value = input ? input.value.trim() : '';
-      if (parseDollarToMinor(value) === null) {
-        toast('Enter a budget like 3 or 3.00.');
+      const cents = parseDollarToMinor(value);
+      if (cents === null || cents <= 0) {
+        toast(cents === null ? 'Enter a budget in US dollars, like 3 or 3.00.' : 'The budget must be more than 0.');
         if (input) input.focus();
         return false;
       }
-      await performStartBet(bet, value);
-      return true;
+      return performStartBet(bet, value);
     }
   });
 }
 
 async function performStartBet(bet, amount) {
   const cents = parseDollarToMinor(amount);
-  if (cents === null) {
-    toast('Enter a budget like 3 or 3.00.');
+  if (cents === null || cents <= 0) {
+    toast(cents === null ? 'Enter a budget in US dollars, like 3 or 3.00.' : 'The budget must be more than 0.');
     return false;
   }
   if (S.fixtures) {
@@ -1110,18 +1154,22 @@ async function fixtureContact(id) {
 }
 
 async function openContact(id) {
+  const seq = (loadSeq.contact = (loadSeq.contact || 0) + 1);
   let contact;
   try {
     contact = S.fixtures ? await fixtureContact(id) : await api('GET', `/api/contacts/${id}`);
   } catch (e) {
+    if (loadSeq.contact !== seq) return;
     toast(e.message);
     return;
   }
+  if (loadSeq.contact !== seq) return;
   S.contact = contact;
   if (S.fixtures) S.contactCache[contact.person_id] = contact;
   renderContactPanel(contact);
   const dr = $('#dr');
   if (!dr.open) dr.showModal();
+  if ($('#toast').classList.contains('on')) showToastOnTop();
 }
 
 function routeLine(route) {
@@ -1442,7 +1490,12 @@ async function contactUseInBet(c) {
 }
 
 function confirmOptOut(c) {
-  toast(`${c.name} will not be contacted again. Confirm?`, [{ label: 'Yes, stop contact', run: () => doOptOut(c) }]);
+  openConfirmDialog({
+    title: 'Stop contacting?',
+    message: `${c.name} will not be contacted again. Confirm?`,
+    confirmLabel: 'Yes, stop contact',
+    onConfirm: () => doOptOut(c)
+  });
 }
 
 async function doOptOut(c) {
@@ -1478,7 +1531,12 @@ async function doOptOut(c) {
 }
 
 function confirmDelete(c) {
-  toast(`Delete everything about ${c.name}?`, [{ label: 'Yes, delete', run: () => doDelete(c) }]);
+  openConfirmDialog({
+    title: 'Delete their data?',
+    message: `Delete everything about ${c.name}?`,
+    confirmLabel: 'Yes, delete',
+    onConfirm: () => doDelete(c)
+  });
 }
 
 async function doDelete(c) {
@@ -1658,6 +1716,17 @@ async function undoLast() {
   }
 }
 
+function showToastOnTop() {
+  const box = $('#toast');
+  if (!box || typeof box.showPopover !== 'function') return;
+  try {
+    if (box.matches(':popover-open')) box.hidePopover();
+    box.showPopover();
+  } catch (e) {
+    // The toast still works as a fixed element.
+  }
+}
+
 function toast(text, buttons, undo) {
   const box = $('#toast');
   clear(box);
@@ -1685,6 +1754,7 @@ function toast(text, buttons, undo) {
       }
     }, 'Undo'));
   }
+  showToastOnTop();
   box.classList.add('on');
   if (!list.length) {
     S.toastTimer = setTimeout(() => {
@@ -1696,9 +1766,10 @@ function toast(text, buttons, undo) {
 
 function openFormDialog(options) {
   const fd = $('#fd');
+  const opener = document.activeElement;
   clear(fd);
   const form = el('form', {});
-  const closeBtn = el('button', { type: 'button', class: 'btn t x', id: 'fdx' }, 'Close');
+  const closeBtn = el('button', { type: 'button', class: 'btn t x', id: 'fdx' }, options.closeLabel || 'Close');
   const title = el('h2', { id: 'fdn' }, options.title || '');
   const body = el('div');
   const actions = el('div', { class: 'form-actions' });
@@ -1707,9 +1778,26 @@ function openFormDialog(options) {
   for (const extra of options.extraButtons || []) actions.append(extra);
   if (options.build) options.build({ body, actions, submitBtn });
   form.append(closeBtn, title, body, actions);
+  let restored = false;
+  const restoreFocus = () => {
+    if (restored) return;
+    restored = true;
+    let target = null;
+    if (typeof options.returnFocus === 'function') {
+      try {
+        target = options.returnFocus();
+      } catch (e) {
+        target = null;
+      }
+    }
+    if ((!target || !target.isConnected) && opener && opener.isConnected) target = opener;
+    if ((!target || !target.isConnected) && $('#dr').open) target = $('#dr #dx');
+    if (target && target.isConnected && typeof target.focus === 'function') target.focus();
+  };
   const closeDialog = cancelled => {
     if (fd.open) fd.close();
     if (cancelled && options.onCancel) options.onCancel();
+    restoreFocus();
   };
   closeBtn.addEventListener('click', () => closeDialog(true));
   fd.onclick = e => {
@@ -1718,13 +1806,19 @@ function openFormDialog(options) {
   fd.oncancel = () => {
     if (options.onCancel) options.onCancel();
   };
+  fd.onclose = () => {
+    restoreFocus();
+  };
   form.addEventListener('submit', async e => {
     e.preventDefault();
     if (submitBtn.disabled) return;
     submitBtn.disabled = true;
     try {
       const result = await options.onSubmit({ body, actions, submitBtn });
-      if (result !== false && fd.open) fd.close();
+      if (result !== false && fd.open) {
+        fd.close();
+        restoreFocus();
+      }
     } catch (err) {
       toast(err && err.message ? err.message : String(err));
     } finally {
@@ -1733,8 +1827,29 @@ function openFormDialog(options) {
   });
   fd.append(form);
   if (!fd.open) fd.showModal();
-  const first = fd.querySelector('input,select,textarea');
-  if (first) first.focus();
+  if ($('#toast').classList.contains('on')) showToastOnTop();
+  if (options.initialFocus === 'close') {
+    closeBtn.focus();
+  } else {
+    const first = fd.querySelector('input,select,textarea');
+    if (first) first.focus();
+  }
+}
+
+function openConfirmDialog(options) {
+  openFormDialog({
+    title: options.title,
+    submitLabel: options.confirmLabel,
+    closeLabel: 'Cancel',
+    initialFocus: 'close',
+    build: ({ body }) => {
+      body.append(el('p', {}, options.message));
+    },
+    onSubmit: async () => {
+      await options.onConfirm();
+      return true;
+    }
+  });
 }
 
 function openReplyDialog(options) {
@@ -1754,6 +1869,7 @@ function openReplyDialog(options) {
     title: options.title || 'Log a reply',
     submitLabel: options.submitLabel || 'Save reply',
     onCancel: options.onCancel,
+    returnFocus: options.returnFocus,
     extraButtons: extra,
     build: ({ body }) => {
       const kind = el('select', { id: 'rf-kind', name: 'kind' }, [
@@ -1805,11 +1921,12 @@ function openReplyDialog(options) {
   });
 }
 
-function openMeetingDialog(lead, onCancel) {
+function openMeetingDialog(lead, onCancel, returnFocus) {
   openFormDialog({
     title: 'Meeting: pick a date',
     submitLabel: 'Save meeting',
     onCancel,
+    returnFocus,
     build: ({ body }) => {
       const input = el('input', { id: 'mt-on', name: 'on', type: 'date' });
       body.append(el('label', { for: 'mt-on' }, 'Date (optional)'), input);
@@ -1822,11 +1939,12 @@ function openMeetingDialog(lead, onCancel) {
   });
 }
 
-function openSnoozeDialog(lead, onCancel) {
+function openSnoozeDialog(lead, onCancel, returnFocus) {
   openFormDialog({
     title: 'Snooze: until when?',
     submitLabel: 'Snooze',
     onCancel,
+    returnFocus,
     build: ({ body }) => {
       const select = el('select', { id: 'sn-until', name: 'until' }, [
         ['week', '1 week'],
@@ -1846,7 +1964,7 @@ function openSnoozeDialog(lead, onCancel) {
   });
 }
 
-function openClosedDialog(lead, onCancel) {
+function openClosedDialog(lead, onCancel, returnFocus) {
   let outcomeSelect;
   let wonBox;
   let lostBox;
@@ -1857,6 +1975,7 @@ function openClosedDialog(lead, onCancel) {
     title: 'Close this lead',
     submitLabel: 'Save outcome',
     onCancel,
+    returnFocus,
     build: ({ body }) => {
       outcomeSelect = el('select', { id: 'cl-out' }, [
         ['won', 'Won'],
@@ -1888,16 +2007,19 @@ function openClosedDialog(lead, onCancel) {
     onSubmit: async () => {
       const outcome = outcomeSelect.value;
       if (outcome === 'won') {
-        const minor = parseDollarToMinor(amountInput.value);
-        if (minor === null) {
-          toast('Enter a deal value like 1200 or 1200.50.');
-          amountInput.focus();
-          return false;
-        }
         const currency = currencyInput.value.trim().toUpperCase();
         if (!/^[A-Z]{3}$/.test(currency)) {
           toast('Enter a three-letter currency code, such as USD.');
           currencyInput.focus();
+          return false;
+        }
+        const decimals = currencyDecimals(currency);
+        const minor = parseAmountToMinor(amountInput.value, currency);
+        if (minor === null) {
+          toast(decimals === 0
+            ? `Enter a deal value in ${currency} with no decimal places, like 500.`
+            : `Enter a deal value in ${currency} with up to ${decimals} decimal places.`);
+          amountInput.focus();
           return false;
         }
         return applyStatusChange(lead, 'closed', { type: 'won', minor, currency });
@@ -1916,36 +2038,80 @@ function openClosedDialog(lead, onCancel) {
   });
 }
 
+const loadSeq = { today: 0, pipe: 0, bets: 0, people: 0, contact: 0 };
+
+function invalidateLoad(page) {
+  loadSeq[page] = (loadSeq[page] || 0) + 1;
+}
+
+function invalidateAllLoads() {
+  for (const key of Object.keys(loadSeq)) loadSeq[key] += 1;
+}
+
 async function fetchPageData(page) {
-  if (page === 'today') {
-    if (S.fixtures) {
-      if (!S.today) S.today = await fixtureJson('today');
-    } else {
-      S.today = await api('GET', '/api/today');
+  const seq = (loadSeq[page] = (loadSeq[page] || 0) + 1);
+  const isCurrent = () => loadSeq[page] === seq;
+  const apply = data => {
+    if (!isCurrent()) return false;
+    if (page === 'today') S.today = data;
+    else if (page === 'pipe') S.board = data;
+    else if (page === 'bets') S.bets = data;
+    else if (page === 'people') S.contacts = data;
+    return true;
+  };
+  try {
+    if (page === 'today') {
+      if (S.fixtures) {
+        if (!S.today) return apply(await fixtureJson('today'));
+        return isCurrent();
+      }
+      return apply(await api('GET', '/api/today'));
     }
-  } else if (page === 'pipe') {
-    if (S.fixtures) {
-      if (!S.board) S.board = await fixtureJson('board');
-    } else {
-      S.board = await api('GET', '/api/board');
+    if (page === 'pipe') {
+      if (S.fixtures) {
+        if (!S.board) return apply(await fixtureJson('board'));
+        return isCurrent();
+      }
+      return apply(await api('GET', '/api/board'));
     }
-  } else if (page === 'bets') {
-    if (S.fixtures) {
-      if (!S.bets) S.bets = await fixtureJson('bets');
-    } else {
-      S.bets = await api('GET', '/api/bets');
+    if (page === 'bets') {
+      if (S.fixtures) {
+        if (!S.bets) return apply(await fixtureJson('bets'));
+        return isCurrent();
+      }
+      return apply(await api('GET', '/api/bets'));
     }
-  } else if (page === 'people') {
-    if (S.fixtures) {
-      if (!S.contacts) S.contacts = await fixtureJson('contacts');
-    } else {
-      const query = S.contactsQuery;
+    if (page === 'people') {
+      if (S.fixtures) {
+        if (!S.contacts) return apply(await fixtureJson('contacts'));
+        return isCurrent();
+      }
       const params = new URLSearchParams();
-      params.set('q', query.q);
-      params.set('filter', query.filter);
-      params.set('page', String(query.page));
-      S.contacts = await api('GET', `/api/contacts?${params.toString()}`);
+      params.set('q', S.contactsQuery.q);
+      params.set('filter', S.contactsQuery.filter);
+      params.set('page', String(S.contactsQuery.page));
+      return apply(await api('GET', `/api/contacts?${params.toString()}`));
     }
+    return true;
+  } catch (e) {
+    if (!isCurrent()) return false;
+    throw e;
+  }
+}
+
+async function reloadOpenContact() {
+  if (!$('#dr').open || !S.contact) return;
+  const personId = S.contact.person_id;
+  const seq = (loadSeq.contact = (loadSeq.contact || 0) + 1);
+  try {
+    const contact = await api('GET', `/api/contacts/${personId}`);
+    if (loadSeq.contact !== seq) return;
+    if ($('#dr').open && S.contact && S.contact.person_id === personId) {
+      S.contact = contact;
+      renderContactPanel(contact);
+    }
+  } catch (e) {
+    // Leave the open panel as it was.
   }
 }
 
@@ -1973,24 +2139,14 @@ async function refreshAfterChange() {
     // Keep the last known header state.
   }
   try {
-    await fetchPageData(S.page);
-    S.error = null;
+    const fresh = await fetchPageData(S.page);
+    if (fresh) S.error = null;
   } catch (e) {
     S.error = e.message;
   }
   renderNotice();
   renderCurrentPage();
-  if ($('#dr').open && S.contact) {
-    try {
-      const contact = await api('GET', `/api/contacts/${S.contact.person_id}`);
-      if ($('#dr').open) {
-        S.contact = contact;
-        renderContactPanel(contact);
-      }
-    } catch (e) {
-      // Leave the open panel as it was.
-    }
-  }
+  await reloadOpenContact();
 }
 
 async function setPage(page) {
@@ -2003,8 +2159,8 @@ async function setPage(page) {
   S.page = page;
   renderCurrentPage();
   try {
-    await fetchPageData(page);
-    S.error = null;
+    const fresh = await fetchPageData(page);
+    if (fresh) S.error = null;
   } catch (e) {
     S.error = e.message;
   }
@@ -2018,8 +2174,8 @@ async function reloadContacts() {
     return;
   }
   try {
-    await fetchPageData('people');
-    S.error = null;
+    const fresh = await fetchPageData('people');
+    if (fresh) S.error = null;
   } catch (e) {
     S.error = e.message;
   }
@@ -2064,6 +2220,7 @@ async function exportExcel() {
 
 async function switchProfile(id) {
   if (!S.state) return;
+  invalidateAllLoads();
   const dr = $('#dr');
   if (dr.open) dr.close();
   const fd = $('#fd');
@@ -2105,8 +2262,8 @@ async function switchProfile(id) {
     S.state = await api('GET', '/api/state');
     const kind = S.state.profile ? S.state.profile.kind : 'agency';
     if ((S.page === 'bets' || S.page === 'people') && kind !== 'agency') S.page = 'today';
-    await fetchPageData(S.page);
-    S.error = null;
+    const fresh = await fetchPageData(S.page);
+    if (fresh) S.error = null;
     renderNotice();
     renderCurrentPage();
   } catch (e) {
@@ -2160,24 +2317,14 @@ async function pollState() {
       S.state = state;
       pendingReload = false;
       try {
-        await fetchPageData(S.page);
-        S.error = null;
+        const fresh = await fetchPageData(S.page);
+        if (fresh) S.error = null;
       } catch (e) {
         S.error = e.message;
       }
       renderNotice();
       renderCurrentPage();
-      if ($('#dr').open && S.contact) {
-        try {
-          const contact = await api('GET', `/api/contacts/${S.contact.person_id}`);
-          if ($('#dr').open) {
-            S.contact = contact;
-            renderContactPanel(contact);
-          }
-        } catch (e) {
-          // Keep the open panel.
-        }
-      }
+      await reloadOpenContact();
     } else {
       renderHeader();
       if (wasDisconnected) renderNotice();
@@ -2203,9 +2350,9 @@ async function loadAll() {
       renderCurrentPage();
       return;
     }
-    await fetchPageData(S.page);
+    const fresh = await fetchPageData(S.page);
     S.loading = false;
-    S.error = null;
+    if (fresh) S.error = null;
     renderNotice();
     renderCurrentPage();
   } catch (e) {
@@ -2269,6 +2416,7 @@ function init() {
   search.addEventListener('input', () => {
     S.contactsQuery.q = search.value.trim();
     S.contactsQuery.page = 1;
+    invalidateLoad('people');
     if (S.fixtures) {
       renderContacts();
       return;
@@ -2280,6 +2428,7 @@ function init() {
     btn.addEventListener('click', () => {
       S.contactsQuery.filter = btn.dataset.filter;
       S.contactsQuery.page = 1;
+      invalidateLoad('people');
       for (const other of $$('#cf button')) other.setAttribute('aria-pressed', other === btn ? 'true' : 'false');
       reloadContacts();
     });
@@ -2287,6 +2436,7 @@ function init() {
   $('#cpp').addEventListener('click', () => {
     if (S.contactsQuery.page > 1) {
       S.contactsQuery.page -= 1;
+      invalidateLoad('people');
       reloadContacts();
     }
   });
@@ -2294,6 +2444,7 @@ function init() {
     const view = currentContactsView();
     if (view && S.contactsQuery.page < view.pages) {
       S.contactsQuery.page += 1;
+      invalidateLoad('people');
       reloadContacts();
     }
   });
