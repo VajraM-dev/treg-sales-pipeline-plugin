@@ -763,7 +763,6 @@ function renderTodayDetail(det, lead, external) {
       schedulePendingReloadCheck();
       return;
     }
-    const wasExternal = Boolean(S.externalLead && S.externalLead.lead_id === lead.lead_id);
     const saving = (async () => {
       try {
         const fresh = await api('POST', `/api/leads/${lead.lead_id}/message`, { body: text });
@@ -772,7 +771,6 @@ function renderTodayDetail(det, lead, external) {
         const updated = rememberLead(fresh, lead);
         lastChangedLead = lead.lead_id;
         if (needsRender && S.page === 'today' && shownLead() && shownLead().lead_id === updated.lead_id) renderToday();
-        if (wasExternal && S.externalLead && S.externalLead.lead_id === updated.lead_id && activeActions === 0) leaveExternalView();
         toast('Message saved.', [], undoLast);
         return updated;
       } catch (e) {
@@ -813,7 +811,6 @@ function renderTodayDetail(det, lead, external) {
   const askShown = (payload) => {
     const current = shownLead();
     if (!current) return;
-    const wasExternal = Boolean(S.externalLead && S.externalLead.lead_id === current.lead_id);
     askClaude({
       action: payload.action,
       personId: current.person_id,
@@ -821,8 +818,6 @@ function renderTodayDetail(det, lead, external) {
       name: current.name,
       label: payload.label,
       text: payload.text || ''
-    }).then(ok => {
-      if (ok && wasExternal) leaveExternalView();
     });
   };
   for (const pair of fixed) {
@@ -1057,12 +1052,12 @@ function startStatusChange(lead, to, onCancel, fromBoard) {
 
 async function applyStatusChange(lead, to, detail) {
   const undoable = !(detail && detail.type === 'reply' && detail.kind === 'opt_out');
-  const label = statusLabel(to);
   const wasExternal = Boolean(S.externalLead && S.externalLead.lead_id === lead.lead_id);
   lastChangedLead = lead.lead_id;
   activeActions += 1;
   try {
-    await api('POST', `/api/leads/${lead.lead_id}/status`, { to, detail });
+    const changed = await api('POST', `/api/leads/${lead.lead_id}/status`, { to, detail });
+    const label = statusLabel((changed && changed.status) || to);
     await refreshAfterChange();
     if (wasExternal) leaveExternalView();
     if (undoable) toast(`${lead.name} moved to ${label}.`, [], undoLast);
@@ -1703,7 +1698,6 @@ async function copyMessage(lead) {
     toast(reason);
     return;
   }
-  const wasExternal = Boolean(S.externalLead && S.externalLead.lead_id === lead.lead_id);
   activeActions += 1;
   try {
     const bodyEl = $('#today .det .body');
@@ -1727,7 +1721,6 @@ async function copyMessage(lead) {
     if (footer.length) text = text + (text ? '\n\n' : '') + footer.join('\n');
     try {
       if (copiedText !== text) await navigator.clipboard.writeText(text);
-      if (wasExternal) leaveExternalView();
       toast('Message copied. Press S once you have sent it');
     } catch (e) {
       toast('Could not copy. Select the text and copy it by hand');
@@ -1804,7 +1797,7 @@ async function undoLast() {
       S.selected = target;
       renderToday();
     }
-    toast(typeof result === 'string' && result ? result : 'Undone.');
+    toast(typeof result === 'string' && result ? `Undone: ${result}` : 'Undone.');
   } catch (e) {
     toast((e && e.message) || 'Could not undo.');
   }
@@ -2143,7 +2136,8 @@ function invalidateAllLoads() {
   for (const key of Object.keys(loadSeq)) loadSeq[key] += 1;
 }
 
-async function fetchPageData(page) {
+// `keep` leaves the person on screen in place when they are not in the new list, so S never marks someone else.
+async function fetchPageData(page, keep) {
   const seq = (loadSeq[page] = (loadSeq[page] || 0) + 1);
   const isCurrent = () => loadSeq[page] === seq;
   const apply = data => {
@@ -2155,7 +2149,27 @@ async function fetchPageData(page) {
     return true;
   };
   try {
-    if (page === 'today') return apply(await api('GET', '/api/today'));
+    if (page === 'today') {
+      const data = await api('GET', '/api/today');
+      const shown = keep ? shownLead() : null;
+      const listed = shown && ['replies', 'followups', 'first_messages']
+        .some(key => (data[key] || []).some(lead => lead.lead_id === shown.lead_id));
+      let outside = null;
+      if (shown && !listed) {
+        try {
+          outside = await api('GET', `/api/leads/${shown.lead_id}`);
+        } catch (e) {
+          // They were deleted, so the list shows someone else.
+        }
+      }
+      const same = shown && shownLead() === shown;
+      if (!apply(data)) return false;
+      if (same) {
+        S.externalLead = outside;
+        if (listed) S.selected = shown.lead_id;
+      }
+      return true;
+    }
     if (page === 'pipe') return apply(await api('GET', '/api/board'));
     if (page === 'bets') return apply(await api('GET', '/api/bets'));
     if (page === 'people') {
@@ -2209,7 +2223,7 @@ async function refreshAfterChange() {
     // Keep the last known header state.
   }
   try {
-    const fresh = await fetchPageData(S.page);
+    const fresh = await fetchPageData(S.page, Boolean(S.externalLead));
     if (fresh) S.error = null;
   } catch (e) {
     S.error = e.message;
@@ -2349,7 +2363,7 @@ async function reloadFromState(state) {
   pendingReload = false;
   pendingState = null;
   try {
-    const fresh = await fetchPageData(S.page);
+    const fresh = await fetchPageData(S.page, true);
     if (fresh) S.error = null;
   } catch (e) {
     S.error = e.message;

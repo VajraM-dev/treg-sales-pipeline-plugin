@@ -201,7 +201,7 @@ async function start() {
       const revision = db.state.revision;
       Object.assign(db, JSON.parse(last));
       db.state.revision = revision + 1;
-      return 'Undone.';
+      return 'Saved a draft';
     }
     snapshot();
     db.state.revision += 1;

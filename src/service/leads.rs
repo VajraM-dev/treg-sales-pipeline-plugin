@@ -20,6 +20,14 @@ pub fn change_status(
     detail: Detail,
     today: Date,
 ) -> Result<LeadView> {
+    if let Detail::Snooze { until: Some(until) }
+    | Detail::Reply {
+        until: Some(until), ..
+    } = &detail
+        && *until <= today
+    {
+        return Err(usage("Choose a date after today."));
+    }
     s.write(|tx| {
         let lead = lead_or_err(tx, lead_id)?;
         let person = person_or_err(tx, lead.person_id)?;
@@ -293,8 +301,12 @@ pub fn set_fit(
         let mut next = lead.clone();
         next.fit = fit;
         next.fit_reason = reason.to_string();
-        next.guess = guess.to_string();
-        next.why_person = why_person.to_string();
+        if !guess.trim().is_empty() {
+            next.guess = guess.to_string();
+        }
+        if !why_person.trim().is_empty() {
+            next.why_person = why_person.to_string();
+        }
         let today = crate::today();
         if fit == Fit::No && is_active(lead.status) {
             let detail = Detail::Lost {

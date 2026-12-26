@@ -111,6 +111,9 @@ pub(super) fn request_view(conn: &rusqlite::Connection, request: &Request) -> Re
 pub fn request_finish(s: &mut Store, id: i64, ok: bool, result: &str) -> Result<()> {
     s.write(|tx| {
         let mut request = request_store::request(tx, id)?.ok_or_else(|| not_found("request"))?;
+        if matches!(request.state, RequestState::Done | RequestState::Failed) {
+            return Err(usage("That request is already finished."));
+        }
         request.state = if ok {
             RequestState::Done
         } else {

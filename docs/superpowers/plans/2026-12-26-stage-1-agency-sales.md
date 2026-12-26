@@ -240,7 +240,7 @@ pub fn mark_sent(s, lead_id, today) -> Result<LeadView>;
 pub fn skip(s, lead_id, today) -> Result<LeadView>;
 pub fn contacts(s, profile, query, filter, page) -> Result<ContactsView>;    // 50 per page
 pub fn contact(s, person_id) -> Result<ContactView>;                          // full history
-pub fn add_contact(s, profile, NewContact) -> Result<ContactView>;            // merges by email, then name and company
+pub fn add_contact(s, profile, NewContact) -> Result<ContactView>;            // merges by email, then name and company; a known email with an unrelated name is refused
 pub fn use_in_bet(s, person_id, campaign_id, today) -> Result<LeadView>;
 pub fn opt_out(s, person_id, today) -> Result<()>;
 pub fn mark_bounced(s, person_id, email, today) -> Result<()>;               // that address only, in every profile; not undoable

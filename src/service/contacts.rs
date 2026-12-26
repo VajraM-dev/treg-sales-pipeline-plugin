@@ -165,6 +165,16 @@ pub fn add_contact(s: &mut Store, profile: i64, new: NewContact) -> Result<Conta
             return Err(error);
         }
 
+        if let Some(person) = &existing_person
+            && !shares_a_name(&person.name, &new.name)
+        {
+            return Err(usage(&format!(
+                "That email address belongs to {}. Use another address for {}.",
+                person.name,
+                new.name.trim()
+            )));
+        }
+
         let company_id = resolve_company(tx, profile, &new, new_domain.as_deref())?;
 
         if existing_person.is_none()
@@ -357,6 +367,18 @@ fn company_known_name(name: &str) -> &str {
         Ok(domain) if rules::is_shared_domain(&domain) => "",
         _ => trimmed,
     }
+}
+
+/// True for two spellings of one person's name, such as "H. Perrin" and "Hugo Perrin".
+fn shares_a_name(left: &str, right: &str) -> bool {
+    let words = |name: &str| -> BTreeSet<String> {
+        name.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| word.chars().count() > 1)
+            .map(str::to_string)
+            .collect()
+    };
+    !words(left).is_disjoint(&words(right)) || left.trim().eq_ignore_ascii_case(right.trim())
 }
 
 fn resolve_company(

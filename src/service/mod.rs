@@ -327,6 +327,7 @@ pub(crate) fn missing_text(
 
 /// What Not ready shows, or why a message cannot be sent in another status. A complete lead can still
 /// wait for a colleague.
+#[allow(clippy::too_many_arguments)]
 fn shown_missing(
     lead: &Lead,
     person: &Person,
@@ -335,7 +336,11 @@ fn shown_missing(
     rules: &CountryRules,
     profile: &Profile,
     colleague: Option<&str>,
+    blocked: bool,
 ) -> Option<String> {
+    if blocked && lead.status == Status::NotReady {
+        return Some("On the do-not-contact list".into());
+    }
     let text = || missing_text(lead, person, routes, has_draft, rules, profile);
     match lead.status {
         Status::NotReady => text()
@@ -613,13 +618,12 @@ pub(crate) fn person_history(conn: &Connection, person_id: i64) -> crate::Result
 
 pub(crate) fn view_lead(conn: &Connection, lead_id: i64, today: Date) -> crate::Result<LeadView> {
     let lead = lead_or_err(conn, lead_id)?;
-    view_lead_for(conn, &lead, today)
+    view_lead_for(conn, &lead, today, &Blocked::load(conn)?)
 }
 
 pub fn lead(s: &mut Store, lead_id: i64, today: Date) -> crate::Result<LeadView> {
     let conn = s.read();
-    let lead = lead_or_err(conn, lead_id)?;
-    view_lead_for(conn, &lead, today)
+    view_lead(conn, lead_id, today)
 }
 
 pub fn lead_list(
@@ -631,6 +635,7 @@ pub fn lead_list(
 ) -> crate::Result<Vec<LeadView>> {
     let conn = s.read();
     profile_or_err(conn, profile)?;
+    let blocked = Blocked::load(conn)?;
     let mut views = Vec::new();
     for lead in lead_store::leads(conn, profile)? {
         if status.is_some_and(|wanted| lead.status != wanted)
@@ -638,7 +643,7 @@ pub fn lead_list(
         {
             continue;
         }
-        views.push(view_lead_for(conn, &lead, today)?);
+        views.push(view_lead_for(conn, &lead, today, &blocked)?);
     }
     Ok(views)
 }
@@ -647,6 +652,7 @@ pub(crate) fn view_lead_for(
     conn: &Connection,
     lead: &Lead,
     today: Date,
+    blocked: &Blocked,
 ) -> crate::Result<LeadView> {
     let campaign = campaign_or_err(conn, lead.campaign_id)?;
     let profile = profile_or_err(conn, campaign.profile_id)?;
@@ -679,6 +685,7 @@ pub(crate) fn view_lead_for(
         rules,
         &profile,
         colleague.as_deref(),
+        blocked.person(&person, &routes, company.as_ref())?,
     );
     let chosen_id = usable.map(|route| route.id);
     let email = usable.map(|route| route.value.clone());
@@ -846,7 +853,7 @@ pub(crate) fn view_contact(conn: &Connection, person_id: i64) -> crate::Result<C
         let bet = profile_store::campaign(conn, lead.campaign_id)?
             .map(|c| c.title)
             .unwrap_or_default();
-        let has_message = !messages::messages(conn, lead.id)?.is_empty();
+        let has_message = messages::draft(conn, lead.id)?.is_some();
         leads.push(ContactLead {
             lead_id: lead.id,
             campaign_id: lead.campaign_id,

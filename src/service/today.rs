@@ -10,8 +10,8 @@ use crate::store::{
 };
 
 use super::{
-    display_next_step, is_active, profile_or_err, record_event_at, save_lead, shown_missing,
-    timestamp_for_date, view_lead_for,
+    Blocked, display_next_step, is_active, profile_or_err, record_event_at, save_lead,
+    shown_missing, timestamp_for_date, view_lead_for,
 };
 
 pub fn today(s: &mut Store, profile: i64, today: Date) -> Result<TodayView> {
@@ -95,17 +95,18 @@ pub fn today(s: &mut Store, profile: i64, today: Date) -> Result<TodayView> {
     });
     let limit = profile_row.weekly_target.div_ceil(5) as usize;
     ready_scored.truncate(limit);
+    let blocked = Blocked::load(conn)?;
     let mut reply_views = Vec::new();
     for lead in &replies {
-        reply_views.push(view_lead_for(conn, lead, today)?);
+        reply_views.push(view_lead_for(conn, lead, today, &blocked)?);
     }
     let mut followup_views = Vec::new();
     for lead in &followups {
-        followup_views.push(view_lead_for(conn, lead, today)?);
+        followup_views.push(view_lead_for(conn, lead, today, &blocked)?);
     }
     let mut first_views = Vec::new();
     for (lead, _, _, _) in &ready_scored {
-        first_views.push(view_lead_for(conn, lead, today)?);
+        first_views.push(view_lead_for(conn, lead, today, &blocked)?);
     }
     Ok(TodayView {
         date: today,
@@ -129,9 +130,9 @@ pub fn board(s: &mut Store, profile: i64) -> Result<BoardView> {
         .into_iter()
         .map(|person| (person.id, person))
         .collect();
-    let companies: HashMap<i64, String> = contact_store::companies(conn, profile.id)?
+    let companies: HashMap<i64, Company> = contact_store::companies(conn, profile.id)?
         .into_iter()
-        .map(|company| (company.id, company.name))
+        .map(|company| (company.id, company))
         .collect();
     let routes = contact_store::routes_by_person(conn, profile.id)?;
     let drafted = messages::drafted_leads(conn, profile.id)?;
@@ -144,6 +145,7 @@ pub fn board(s: &mut Store, profile: i64) -> Result<BoardView> {
             active.entry(company_id).or_insert(&person.name);
         }
     }
+    let blocked = Blocked::load(conn)?;
     let mut cards = Vec::new();
     for lead in &leads {
         let Some(person) = people.get(&lead.person_id) else {
@@ -152,13 +154,14 @@ pub fn board(s: &mut Store, profile: i64) -> Result<BoardView> {
         if lead.fit == Fit::No {
             continue;
         }
+        let company = person.company_id.and_then(|id| companies.get(&id));
+        let person_routes = routes.get(&person.id).map_or(&[][..], Vec::as_slice);
         cards.push(CardView {
             lead_id: lead.id,
             person_id: person.id,
             name: person.name.clone(),
-            company: person
-                .company_id
-                .and_then(|id| companies.get(&id).cloned())
+            company: company
+                .map(|company| company.name.clone())
                 .unwrap_or_default(),
             city: person.city.clone(),
             bet: bets.get(&lead.campaign_id).cloned().unwrap_or_default(),
@@ -168,11 +171,13 @@ pub fn board(s: &mut Store, profile: i64) -> Result<BoardView> {
             missing: shown_missing(
                 lead,
                 person,
-                routes.get(&person.id).map_or(&[], Vec::as_slice),
+                person_routes,
                 drafted.contains(&lead.id),
                 rules,
                 &profile,
                 person.company_id.and_then(|id| active.get(&id).copied()),
+                lead.status == Status::NotReady
+                    && blocked.person(person, person_routes, company)?,
             ),
             stale: lead.status == Status::Waiting
                 && lead.due_on.is_none()

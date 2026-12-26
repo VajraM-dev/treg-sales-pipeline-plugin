@@ -622,7 +622,7 @@ async function openHugoOutside(page) {
   await expect(page.locator('#today')).toContainText("Not on today's list");
 }
 
-test('outside Today: C, S, H and X act on the shown person and leave the outside view', async ({ page, context, app }) => {
+test('outside Today: C keeps the shown person, and S, H and X act on them and return to the list', async ({ page, context, app }) => {
   app.db.contact.leads[0].has_message = true;
   app.db.contact.leads[0].message = 'Saved message for Hugo.';
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -632,10 +632,7 @@ test('outside Today: C, S, H and X act on the shown person and leave the outside
   await page.keyboard.press('c');
   await expect(toast(page)).toContainText('Message copied');
   expect((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n')).toBe('Saved message for Hugo.');
-  await expect(heading(page)).toHaveText('Ines Fabre');
-  await expect(page.locator('#today')).not.toContainText("Not on today's list");
-
-  await openHugoOutside(page);
+  await expect(heading(page)).toHaveText('Hugo Perrin');
   await page.keyboard.press('s');
   await expect.poll(() => posted(app, '/api/leads/11/sent')).toHaveLength(1);
   expect(posted(app, '/api/leads/1/sent')).toHaveLength(0);
@@ -664,7 +661,7 @@ test('outside Today: C, S, H and X act on the shown person and leave the outside
   await expect(page.locator('#today')).not.toContainText("Not on today's list");
 });
 
-test('outside Today: saving and Ask Claude use the shown person and leave the outside view', async ({ page, app }) => {
+test('outside Today: saving and Ask Claude use the shown person and keep them open', async ({ page, app }) => {
   app.db.contact.leads[0].has_message = true;
   app.db.contact.leads[0].message = 'Saved message for Hugo.';
   await open(page, app);
@@ -678,18 +675,34 @@ test('outside Today: saving and Ask Claude use the shown person and leave the ou
   expect(posted(app, '/api/leads/1/message')).toHaveLength(0);
   await expect(toast(page)).toContainText('Message saved');
   await expect(toast(page).getByRole('button', { name: 'Undo' })).toBeVisible();
-  await expect(heading(page)).toHaveText('Ines Fabre');
-  await expect(page.locator('#today')).not.toContainText("Not on today's list");
+  await expect(heading(page)).toHaveText('Hugo Perrin');
 
-  app.db.contact.leads[0].message = 'Updated message for Hugo.';
-  await openHugoOutside(page);
   await page.getByRole('button', { name: 'Make it shorter' }).click();
   await expect.poll(() => posted(app, '/api/requests').length).toBeGreaterThan(0);
   const ask = posted(app, '/api/requests').at(-1).body;
   expect(ask).toMatchObject({ action: 'shorten', person_id: 11 });
-  expect(posted(app, '/api/requests').at(-1).body.person_id).not.toBe(1);
-  await expect(heading(page)).toHaveText('Ines Fabre');
+  await expect(heading(page)).toHaveText('Hugo Perrin');
+});
+
+test('outside Today: J returns to the list', async ({ page, app }) => {
+  app.db.contact.leads[0].has_message = true;
+  app.db.contact.leads[0].message = 'Saved message for Hugo.';
+  await open(page, app);
+  await openHugoOutside(page);
+  await page.keyboard.press('j');
   await expect(page.locator('#today')).not.toContainText("Not on today's list");
+});
+
+test('a list that changes by itself keeps the person on screen', async ({ page, app }) => {
+  await open(page, app);
+  const shown = await heading(page).textContent();
+  const id = app.db.today.replies[0].lead_id;
+  app.db.today.replies.shift();
+  app.db.state.revision += 1;
+  await expect(page.locator('#today')).toContainText("Not on today's list");
+  await expect(heading(page)).toHaveText(shown);
+  await page.keyboard.press('x');
+  await expect.poll(() => posted(app, `/api/leads/${id}/skip`)).toHaveLength(1);
 });
 
 test('a lead without a saved message has a placeholder and saves before copy with its footer and checks', async ({ page, context, app }) => {

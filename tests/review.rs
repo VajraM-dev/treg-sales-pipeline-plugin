@@ -389,3 +389,92 @@ fn a_bet_can_be_changed_without_its_budget_or_state() {
     assert_eq!((view.state, view.budget), (before.state, before.budget));
     assert!(service::undo(&mut s, a).is_err());
 }
+
+#[test]
+fn a_known_address_does_not_rename_its_owner() {
+    let Db { mut s, dir: _dir } = db();
+    let (a, _) = setup(&mut s);
+    let add = |s: &mut Store, name: &str| {
+        service::add_contact(s, a, at_company(name, "Kestrel Foods", None, INES))
+    };
+    let ines = add(&mut s, "Ines Fabre").unwrap().row.person_id;
+    let error = add(&mut s, "Gareth Vance").unwrap_err();
+    assert!(error.message.contains("belongs to Ines Fabre"));
+    let longer = add(&mut s, "Ines M. Fabre").unwrap().row;
+    assert_eq!(
+        (longer.person_id, longer.name.as_str()),
+        (ines, "Ines M. Fabre")
+    );
+}
+
+#[test]
+fn a_colleague_at_an_opted_out_company_shows_that_reason() {
+    let Db { mut s, dir: _dir } = db();
+    let (a, bet) = setup(&mut s);
+    let ines = at_company("Ines Fabre", "Kestrel Foods", Some(DOMAIN), INES);
+    let ines = lead(&mut s, a, bet, ines).person;
+    let owen = at_company("Owen Achterberg", "Kestrel Foods", Some(DOMAIN), OWEN);
+    let owen = lead(&mut s, a, bet, owen).lead;
+    service::change_status(&mut s, owen, Status::NotReady, Detail::None, TODAY).unwrap();
+    service::opt_out(&mut s, ines, TODAY).unwrap();
+    let text = Some("On the do-not-contact list".to_string());
+    assert_eq!(status(&s, owen), Status::NotReady);
+    assert_eq!(missing(&mut s, owen), text);
+    let cards = service::board(&mut s, a).unwrap().cards;
+    assert_eq!(
+        cards
+            .iter()
+            .find(|card| card.lead_id == owen)
+            .unwrap()
+            .missing,
+        text
+    );
+}
+
+#[test]
+fn dates_requests_and_guesses_are_kept_safe() {
+    let Db { mut s, dir: _dir } = db();
+    let (a, bet) = setup(&mut s);
+    let ines = lead(&mut s, a, bet, at_company("Ines Fabre", "", None, INES)).lead;
+    make_ready(&mut s, ines).unwrap();
+    let until = Some(TODAY);
+    let error = service::change_status(
+        &mut s,
+        ines,
+        Status::Snoozed,
+        Detail::Snooze { until },
+        TODAY,
+    )
+    .unwrap_err();
+    assert_eq!(error.message, "Choose a date after today.");
+
+    service::set_fit(
+        &mut s,
+        ines,
+        Fit::Yes,
+        "Fits",
+        "Orders by hand",
+        "Runs orders",
+    )
+    .unwrap();
+    let view = service::set_fit(&mut s, ines, Fit::Maybe, "Small", "", "").unwrap();
+    assert_eq!(
+        (view.guess.as_str(), view.why_person.as_str()),
+        ("Orders by hand", "Runs orders")
+    );
+
+    let request = service::request_add(
+        &mut s,
+        a,
+        NewRequest {
+            action: RequestAction::FindMore,
+            person_id: None,
+            campaign_id: Some(bet),
+            text: String::new(),
+        },
+    )
+    .unwrap();
+    service::request_finish(&mut s, request, true, "Done").unwrap();
+    let error = service::request_finish(&mut s, request, false, "Again").unwrap_err();
+    assert_eq!(error.message, "That request is already finished.");
+}
