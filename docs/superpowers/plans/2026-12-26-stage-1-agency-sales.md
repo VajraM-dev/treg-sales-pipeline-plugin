@@ -280,7 +280,16 @@ pub fn menu::choose(heading: &str, items: &[Item]) -> Result<Option<usize>>;
 - `sweep`: Waiting with `sent_count` 3 and a past due date closes as "No response". Snoozed with a due date reached returns to `snoozed_from`.
 - A reply sets Replied. "Not now" and "out of office" with a date set Snoozed. "Not interested" closes. "Opt-out" calls `opt_out`.
 - **Today order:** Replied; Waiting and due; then Ready. Ready is sorted by reason to talk now, fit yes before maybe, then newest signal, and is limited to `weekly_target / 5` rounded up.
-- Undo restores the lead and message from the newest undoable event. Opt-outs, bounces and deletions are not undoable.
+- Undo restores the lead and message from the newest undoable event. Opt-outs, bounces and deletions are not undoable. Undo skips every lead whose person has a later opt-out or bounce. With nothing left it says "There is nothing to undo."
+- Changes the program makes by itself, such as `sweep`, are saved with `before_json` empty, so Undo skips them. When a person's action also changes the status, one event restores both.
+- Undone events count nowhere: not in weeks, bets, "said", history, or the newest reply and sent event.
+- An opt-out closes every active lead of that person, and of everyone at the blocked company domain, in every profile, as "Opted out". From free mail, it closes only the leads of people with that address. Not ready leads stay, but cannot become active.
+- The do-not-contact check for a lead uses the company domain and all the person's addresses except invalid ones, even when none is usable.
+- `refresh_lead(tx, lead_id, today)` in `src/service/mod.rs` moves a lead between Not ready and Ready to match what is missing. Ready also needs a postal address when a line uses it, no do-not-contact entry and no busy company. It runs after `save_message`, `set_fit`, `add_contact` (all leads of that person), `mark_bounced`, `update_profile` and `correct_opt_out`.
+- The message kind follows the lead when it is used, not when it was drafted: Replied gives Answer, otherwise `sent_count` 0 gives First, else Followup.
+- `mark_sent` also refuses `company_busy`, and a first message or follow-up without a usable address. `sent_body` is the body, an empty line, then the footer lines, exactly as copied. `sent_at` has the same date as the event.
+- A shared domain is never stored as a company's domain or used to match one. `add_contact` merges by name only when the company name or domain is known. The domain of `source_url` is not checked against do-not-contact entries.
+- After deleting a person, run `PRAGMA wal_checkpoint(TRUNCATE)`, so their text does not stay in the write-ahead log.
 - Deleting a person also clears `result_json` and `request_json` on every lookup that names them or their address, even one saved under a colleague or the company. The charge stays.
 - Consent recorded for an address, with its source and date, lifts both country blocks: "consent needed" and "unknown".
 - `use_in_bet` links the person's company to the bet in `campaign_companies`.
@@ -424,6 +433,7 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 | store | Database with `user_version` 99 | `newer_database`, file unchanged |
 | store | Person used in a bet | their company is linked to that bet once |
 | store | Profile without a postal address | Not ready, "Your postal address"; Ready once it is set, with the sender's name and address in the footer |
+| store | The rules under "Status rules" on opt-outs, undo, `refresh_lead`, message kinds, sending, shared domains and merging | at least one test each, two profiles for opt-outs |
 | store | Undo after sent, status change and skip | lead and message identical to before |
 | treg | No budget | `budget_missing`, no process started |
 | treg | Routed endpoint, no maximum in the catalog | cap is `max_usd`; a price of 0 that varies is not shown as free |
