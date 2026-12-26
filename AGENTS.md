@@ -26,6 +26,8 @@ cargo test --locked
 bash tests/privacy.sh
 ```
 
+On GitHub, macOS is tested for pull requests, `main` and releases, not for each push to a branch.
+
 After a change in `web/`, also run `npm ci && npx playwright test` in `tests/browser/`. Tests never call the
 real `treg`; they use `tests/common/fake_treg.rs`. Set `PIPELINE_HOME` to a temporary folder when you try
 the program by hand.
