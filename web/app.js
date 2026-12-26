@@ -508,7 +508,8 @@ function renderTodayDetail(det, lead) {
   }
 
   const msg = lead.message;
-  const paper = el('div', { class: 'paper' + (msg && msg.footer && msg.footer.length ? ' has-foot' : '') });
+  const checks = msg && lead.checks ? lead.checks : [];
+  const paper = el('div', { class: 'paper' + (checks.length || (msg && msg.footer && msg.footer.length) ? ' has-foot' : '') });
   const leftLabel = lead.reply ? 'Your answer' : msg && msg.kind === 'followup' ? 'Your follow-up' : msg && msg.kind === 'answer' ? 'Your answer' : 'Your first message';
   paper.append(el('div', { class: 'to' }, el('span', {}, leftLabel), el('span', {}, 'Click the text to edit')));
 
@@ -562,6 +563,11 @@ function renderTodayDetail(det, lead) {
     const foot = el('div', { class: 'foot' });
     for (const line of msg.footer) foot.append(el('div', {}, line));
     paper.append(foot);
+  }
+  if (checks.length) {
+    const list = el('ul', {});
+    for (const check of checks) list.append(el('li', {}, check));
+    paper.append(el('div', { class: 'foot' }, el('b', {}, 'Check before you send'), list));
   }
   letter.append(paper);
 

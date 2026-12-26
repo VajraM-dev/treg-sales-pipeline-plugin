@@ -85,6 +85,7 @@ No two tasks in a wave edit the same file. Task 2 creates every module file and 
 - User-facing text is plain English. It contains no internal field names.
 - No `unwrap` or `expect` outside tests, except on constants.
 - Countries are stored and compared as English names, such as "Ireland".
+- Required lines come from `rules::footer`, whatever the rule's result, so consent never removes them. `LeadView.checks` holds the rule's conditions, then its note when it is not empty. Checks are shown and never copied.
 - Get today's date from `crate::today()` and the data folder from `store::home()`.
 - `src/model.rs` holds the exact types. Its views have the keys in `web/fixtures`, checked by `tests/fixtures.rs`.
 - Library versions are recent and some names changed (jiff has `ZonedDateTime`, not `Zoned`; rusqlite's `ToSql` takes an `Assign`). Read the source under `~/.cargo/registry/src` when unsure.
@@ -192,7 +193,10 @@ pub fn normalize_domain(input: &str) -> Result<String>;                     // r
 pub fn is_shared_domain(domain: &str) -> bool;                              // free mail and shared platforms
 pub fn parse_usd(input: &str) -> Result<i64>;                               // "3.50" gives 3_500_000
 pub enum Permission { Allowed { lines: Vec<String> }, ConsentNeeded, Unknown }
-impl CountryRules { pub fn shipped() -> CountryRules; pub fn email(&self, country: &str, named: bool) -> Permission; }
+impl CountryRules { pub fn shipped() -> CountryRules; pub fn email(&self, country: &str, named: bool) -> Permission;
+  pub fn rule(&self, country: &str, named: bool) -> Option<&CountryRule>; }
+pub fn footer(rule: Option<&CountryRule>, sender_name: &str, postal_address: &str, source: &str) -> Vec<String>; // filled lines; None uses default lines
+pub fn needs_postal_address(rule: Option<&CountryRule>) -> bool;
 
 // store
 pub struct Store { /* rusqlite::Connection */ }
@@ -418,6 +422,7 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 | store | Second active lead at a company | `company_busy`; allowed once the first closes |
 | store | Database with `user_version` 99 | `newer_database`, file unchanged |
 | store | Person used in a bet | their company is linked to that bet once |
+| store | Profile without a postal address | Not ready, "Your postal address"; Ready once it is set, with the sender's name and address in the footer |
 | store | Undo after sent, status change and skip | lead and message identical to before |
 | treg | No budget | `budget_missing`, no process started |
 | treg | Routed endpoint, no maximum in the catalog | cap is `max_usd`; a price of 0 that varies is not shown as free |
@@ -546,6 +551,8 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 - [ ] Implement every `service` function. Each change writes one event in the same transaction, with `before_json` when it can be undone.
 - [ ] `today` runs `sweep` on the profile's leads first.
 - [ ] The address shown and copied for a lead is always the one from `rules::usable_email`, never simply the first one.
+- [ ] For the address from `rules::usable_email`, look up `CountryRules::rule` with `is_named_address`. Use that rule for the message `footer` and for `checks`. The source is the person's `source_label`, or `source_url` when the label is empty. Without a usable address, both are empty. An answer to a reply has an empty footer.
+- [ ] When `rules::missing` finds nothing, `rules::needs_postal_address` is true for that rule and the profile's postal address is blank, the lead stays Not ready with the missing text "Your postal address". Moving it to Ready returns `not_ready` and names the postal address.
 - [ ] Contacts filters: all, contacted, never contacted, not a fit, do not contact. Search covers name, role, company, industry, place and bet title. People never contacted and found over 12 months ago carry a `suggest_delete` flag.
 - [ ] `use_in_bet` also links the person's company to the bet, once.
 - [ ] Adding a contact checks do-not-contact entries first. A warning, not an error, is returned when another profile has an active lead at the same domain.

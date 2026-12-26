@@ -492,6 +492,9 @@ pub struct LeadView {
     /// Their newest reply, while it is unanswered.
     pub reply: Option<ReplyView>,
     pub message: Option<MessageView>,
+    /// What to check before sending, from the country rule for the usable address: its conditions,
+    /// then its note. Shown, never copied. Empty when there is no usable address or no rule.
+    pub checks: Vec<String>,
     pub close_reason: Option<String>,
     pub deal_minor: Option<i64>,
     pub deal_currency: Option<String>,

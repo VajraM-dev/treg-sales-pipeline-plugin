@@ -306,6 +306,40 @@ fn using_someone_in_a_bet_links_their_company_once() {
 }
 
 #[test]
+fn a_lead_waits_for_your_postal_address() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let set = |s: &mut Store, address: &str| {
+        s.write(|tx| {
+            tx.execute("UPDATE profiles SET postal_address=?1", [address])?;
+            Ok(())
+        })
+        .unwrap();
+    };
+    set(&mut s, "  ");
+    let bet = running_bet(&mut s, a, "Orders", 1_000_000);
+    let ines = lead(&mut s, a, bet, verified("Ines Fabre", DOMAIN, INES)).lead;
+    let view = service::save_message(&mut s, ines, "Hi Ines, a question.", "").unwrap();
+    assert_eq!(view.status, Status::NotReady);
+    assert_eq!(view.missing.as_deref(), Some("Your postal address"));
+    let error =
+        service::change_status(&mut s, ines, Status::Ready, Detail::None, TODAY).unwrap_err();
+    assert_eq!(error.code, "not_ready");
+    assert!(
+        error.message.contains("postal address"),
+        "{}",
+        error.message
+    );
+
+    set(&mut s, "1 Sample Street, Dublin, Ireland");
+    let view = make_ready(&mut s, ines).unwrap();
+    assert_eq!(view.status, Status::Ready);
+    let footer = view.message.unwrap().footer;
+    let sender = "Alex Sample, 1 Sample Street, Dublin, Ireland";
+    assert!(footer.iter().any(|line| line == sender), "{footer:?}");
+}
+
+#[test]
 fn a_newer_database_is_left_alone() {
     let dir = temp();
     let path = dir.path().join("pipeline.db");

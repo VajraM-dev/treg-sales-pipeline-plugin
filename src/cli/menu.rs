@@ -2,13 +2,13 @@
 
 use std::io::{self, Write};
 
+use crossterm::style::Print;
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
     event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     execute, queue,
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
-use crossterm::style::Print;
 
 use crate::Result;
 
@@ -45,14 +45,22 @@ pub fn step(items: &[Item], selected: usize, key: KeyEvent) -> Step {
                 return Step::Move(selected);
             }
             let current = selected.min(items.len() - 1);
-            Step::Move(if current == 0 { items.len() - 1 } else { current - 1 })
+            Step::Move(if current == 0 {
+                items.len() - 1
+            } else {
+                current - 1
+            })
         }
         KeyCode::Down => {
             if items.is_empty() {
                 return Step::Move(selected);
             }
             let current = selected.min(items.len() - 1);
-            Step::Move(if current + 1 == items.len() { 0 } else { current + 1 })
+            Step::Move(if current + 1 == items.len() {
+                0
+            } else {
+                current + 1
+            })
         }
         KeyCode::Enter => {
             if selected < items.len() {
@@ -101,9 +109,7 @@ pub fn choose(heading: &str, items: &[Item]) -> Result<Option<usize>> {
     loop {
         draw(heading, items, selected)?;
         match event::read()? {
-            Event::Key(key)
-                if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
-            {
+            Event::Key(key) if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
                 match step(items, selected, key) {
                     Step::Move(i) => selected = i,
                     Step::Choose(i) => return Ok(Some(i)),
@@ -135,12 +141,7 @@ fn draw(heading: &str, items: &[Item], selected: usize) -> io::Result<()> {
     screen.push_str("\r\nUse the arrow keys or type a number.\r\n");
 
     let mut out = io::stdout();
-    queue!(
-        out,
-        Clear(ClearType::All),
-        MoveTo(0, 0),
-        Print(screen)
-    )?;
+    queue!(out, Clear(ClearType::All), MoveTo(0, 0), Print(screen))?;
     out.flush()
 }
 

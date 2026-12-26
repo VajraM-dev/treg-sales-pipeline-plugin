@@ -53,6 +53,7 @@
         "fact_text": "Refunds",
         "footer": []
       },
+      "checks": [],
       "close_reason": null,
       "deal_minor": null,
       "deal_currency": null,
@@ -135,6 +136,10 @@
           "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
         ]
       },
+      "checks": [
+        "The offer relates to the person's job.",
+        "Stop when the person objects."
+      ],
       "close_reason": null,
       "deal_minor": null,
       "deal_currency": null,
@@ -217,6 +222,10 @@
           "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
         ]
       },
+      "checks": [
+        "The offer relates to the person's job.",
+        "The first message says where you found their details."
+      ],
       "close_reason": null,
       "deal_minor": null,
       "deal_currency": null,
@@ -290,6 +299,10 @@
           "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
         ]
       },
+      "checks": [
+        "The offer relates to the person's job.",
+        "Invented note: sole traders need to agree first."
+      ],
       "close_reason": null,
       "deal_minor": null,
       "deal_currency": null,
