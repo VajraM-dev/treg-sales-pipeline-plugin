@@ -96,6 +96,78 @@ for (const [status, title, fill, submit, body] of followUps) {
   });
 }
 
+test('starting a bet asks for a budget, and Cancel sends nothing', async ({ page, app }) => {
+  await open(page, app);
+  await nav(page, 'Bets');
+  const bet = page.locator('.bet', { hasText: 'Manufacturers planning stock in spreadsheets' });
+  await bet.getByRole('button', { name: 'Start this bet' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Approve a budget for this bet' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('Nothing is spent until research runs, and never more than this');
+  await expect(dialog.getByLabel('Budget in US dollars')).toHaveValue('3');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+  expect(posted(app, '/api/bets/3/start')).toHaveLength(0);
+});
+
+test('starting a bet refuses an empty or zero budget and says why', async ({ page, app }) => {
+  await open(page, app);
+  await nav(page, 'Bets');
+  const bet = page.locator('.bet', { hasText: 'Manufacturers planning stock in spreadsheets' });
+  await bet.getByRole('button', { name: 'Start this bet' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Approve a budget for this bet' });
+  const amount = dialog.getByLabel('Budget in US dollars');
+  await amount.fill('');
+  await dialog.getByRole('button', { name: 'Approve and start' }).click();
+  await expect(toast(page)).toContainText('Enter a budget');
+  expect(posted(app, '/api/bets/3/start')).toHaveLength(0);
+  await amount.fill('0');
+  await dialog.getByRole('button', { name: 'Approve and start' }).click();
+  await expect(toast(page)).toContainText('more than 0');
+  expect(posted(app, '/api/bets/3/start')).toHaveLength(0);
+  await expect(dialog).toBeVisible();
+});
+
+test('starting a bet sends the confirmed amount', async ({ page, app }) => {
+  await open(page, app);
+  await nav(page, 'Bets');
+  const bet = page.locator('.bet', { hasText: 'Manufacturers planning stock in spreadsheets' });
+  await bet.getByRole('button', { name: 'Start this bet' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Approve a budget for this bet' });
+  await dialog.getByLabel('Budget in US dollars').fill('7.25');
+  await dialog.getByRole('button', { name: 'Approve and start' }).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(() => posted(app, '/api/bets/3/start').map(r => r.body)).toEqual([{ budget_usd: '7.25' }]);
+});
+
+test('deal value uses zero decimals for JPY', async ({ page, app }) => {
+  await open(page, app);
+  await nav(page, 'Pipeline');
+  await page.getByLabel('Status of Mara Lindqvist').selectOption('closed');
+  const dialog = page.getByRole('dialog', { name: 'Close this lead' });
+  await dialog.getByLabel('Deal value').fill('500');
+  await dialog.getByLabel('Currency').fill('JPY');
+  await dialog.getByRole('button', { name: 'Save outcome' }).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(() => posted(app, '/api/leads/3/status').map(r => r.body)).toEqual([
+    { to: 'closed', detail: { type: 'won', minor: 500, currency: 'JPY' } }
+  ]);
+});
+
+test('deal value keeps two decimals for EUR', async ({ page, app }) => {
+  await open(page, app);
+  await nav(page, 'Pipeline');
+  await page.getByLabel('Status of Mara Lindqvist').selectOption('closed');
+  const dialog = page.getByRole('dialog', { name: 'Close this lead' });
+  await dialog.getByLabel('Deal value').fill('1200.50');
+  await dialog.getByLabel('Currency').fill('EUR');
+  await dialog.getByRole('button', { name: 'Save outcome' }).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(() => posted(app, '/api/leads/3/status').map(r => r.body)).toEqual([
+    { to: 'closed', detail: { type: 'won', minor: 120050, currency: 'EUR' } }
+  ]);
+});
+
 test('J and K move between people', async ({ page, app }) => {
   await open(page, app);
   await page.keyboard.press('j');
@@ -143,13 +215,12 @@ test('contact panel shows the whole story', async ({ page, app }) => {
   await expect(panel).toBeHidden();
 });
 
-// BUG: the confirmation is a toast outside the modal panel, so it is behind the backdrop and cannot be clicked.
+// The confirmation opens on top of the contact panel.
 for (const [button, confirm, method, path] of [
   ['Do not contact again', 'Yes, stop contact', 'POST', '/api/contacts/11/optout'],
   ['Delete their data', 'Yes, delete', 'DELETE', '/api/contacts/11']
 ]) {
   test(`contact panel: "${button}" can be confirmed`, async ({ page, app }) => {
-    test.fail();
     await open(page, app);
     await nav(page, 'Contacts');
     await page.getByRole('button', { name: 'Hugo Perrin' }).click();
@@ -177,8 +248,6 @@ test('search and filters', async ({ page, app }) => {
 });
 
 test('a slow, older answer does not replace newer search results', async ({ page, app }) => {
-  // BUG: contact requests have no sequence check, so whichever answer arrives last wins.
-  test.fail();
   let release;
   const held = new Promise(done => { release = done; });
   await page.route(url => url.pathname === '/api/contacts' && !url.searchParams.get('q'), async route => {
@@ -288,8 +357,6 @@ test('keyboard only: change pages, open and close dialogs, focus returns', async
 });
 
 test('keyboard only: focus returns after a dialog is saved', async ({ page, app }) => {
-  // BUG: saving redraws the board, and focus falls to the page body.
-  test.fail();
   await open(page, app);
   await nav(page, 'Pipeline');
   const select = page.getByLabel('Status of Mara Lindqvist');
