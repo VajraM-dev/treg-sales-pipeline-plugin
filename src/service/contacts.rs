@@ -37,6 +37,12 @@ pub fn opt_out(s: &mut Store, person_id: i64, today: Date) -> Result<()> {
     todo!()
 }
 
+/// Blocks one of this person's addresses, but not their company, and marks it invalid. An active lead
+/// with no other usable route becomes Not ready. Saved in the history and cannot be undone.
+pub fn mark_bounced(s: &mut Store, person_id: i64, email: &str, today: Date) -> Result<()> {
+    todo!()
+}
+
 pub fn correct_opt_out(s: &mut Store, person_id: i64, reason: &str) -> Result<()> {
     todo!()
 }

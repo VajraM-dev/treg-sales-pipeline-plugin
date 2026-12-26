@@ -223,6 +223,7 @@ pub fn contact(s, person_id) -> Result<ContactView>;                          //
 pub fn add_contact(s, profile, NewContact) -> Result<ContactView>;            // merges by email, then name and company
 pub fn use_in_bet(s, person_id, campaign_id, today) -> Result<LeadView>;
 pub fn opt_out(s, person_id, today) -> Result<()>;
+pub fn mark_bounced(s, person_id, email, today) -> Result<()>;               // that address only; not undoable
 pub fn correct_opt_out(s, person_id, reason) -> Result<()>;
 pub fn delete_person(s, person_id) -> Result<()>;
 pub fn bets(s, profile) -> Result<BetsView>;
@@ -269,7 +270,7 @@ pub fn menu::choose(heading: &str, items: &[Item]) -> Result<Option<usize>>;
 - `sweep`: Waiting with `sent_count` 3 and a past due date closes as "No response". Snoozed with a due date reached returns to `snoozed_from`.
 - A reply sets Replied. "Not now" and "out of office" with a date set Snoozed. "Not interested" closes. "Opt-out" calls `opt_out`.
 - **Today order:** Replied; Waiting and due; then Ready. Ready is sorted by reason to talk now, fit yes before maybe, then newest signal, and is limited to `weekly_target / 5` rounded up.
-- Undo restores the lead and message from the newest undoable event. Opt-outs and deletions are not undoable.
+- Undo restores the lead and message from the newest undoable event. Opt-outs, bounces and deletions are not undoable.
 - Deleting a person also clears `result_json` and `request_json` on their lookups.
 
 ### Output and exit codes
@@ -296,6 +297,7 @@ The server binds `127.0.0.1`, port 4777 or the next free one. `GET /?t=<token>` 
 | POST `/api/leads/{id}/sent`, `/skip` | | `mark_sent`, `skip` |
 | POST `/api/contacts/{id}/bet` | `{"campaign_id"}` | `use_in_bet` |
 | POST `/api/contacts/{id}/optout` | | `opt_out` |
+| POST `/api/contacts/{id}/bounce` | `{"email"}` | `mark_bounced` |
 | DELETE `/api/contacts/{id}` | | `delete_person` |
 | POST `/api/bets/{id}/start` | `{"budget_usd"}` | `approve_budget`, state running |
 | POST `/api/bets/{id}/stop` | | state stopped |
@@ -463,6 +465,7 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 - [ ] Build elements with `textContent`. Do not use `innerHTML`, inline scripts or inline styles, because the security policy blocks them.
 - [ ] Links open only when they start with `https://`, with `rel="noopener noreferrer"`.
 - [ ] Add what the mockup lacks: the required footer lines under each message, the Opportunities list on Bets, a reply form with a text box, a deal value form for Won, the reason behind each budget amount, and loading, empty, error and "no agent connected" states.
+- [ ] "Log a reply" also offers "Email bounced", which asks which address when there are several.
 - [ ] Embed the Schibsted Grotesk font (Open Font Licence) and include its licence file.
 - [ ] Gate: `node --check web/app.js && ! grep -nE "innerHTML|insertAdjacentHTML|eval\(|https://fonts" web/app.js web/index.html web/app.css`
 
@@ -513,6 +516,7 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 - [ ] `today` runs `sweep` on the profile's leads first.
 - [ ] Contacts filters: all, contacted, never contacted, not a fit, do not contact. Search covers name, role, company, industry, place and bet title. People never contacted and found over 12 months ago carry a `suggest_delete` flag.
 - [ ] Adding a contact checks do-not-contact entries first. A warning, not an error, is returned when another profile has an active lead at the same domain.
+- [ ] `mark_bounced` accepts only an address that belongs to the person. It blocks that address, never the domain, and sets the route to `invalid`. An active lead with no other usable route becomes Not ready.
 - [ ] Bets return counts and a state: "too early to judge" below 50 contacted, otherwise "enough to review". No percentages.
 - [ ] Views match `web/fixtures` exactly; a test compares their keys.
 - [ ] Gate: `cargo test --test guard_store --lib && cargo clippy -- -D warnings`
@@ -524,6 +528,7 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 - [ ] `run` checks the budget before each call: money spent, plus the caps of pending and held lookups, plus this cap, must not exceed the approved total.
 - [ ] Save the lookup as `pending` and commit before calling. The key is the SHA-256 of campaign, endpoint, body and, for signals, the date.
 - [ ] Save results and mark the lookup `done` in one transaction. Skip people and domains with a do-not-contact entry before spending on them.
+- [ ] Convert country codes from Treg to the English names used by the country rules; an unrecognised value is kept as given and stays blocked.
 - [ ] Rows that fail to map are counted and reported. They never stop the rest.
 - [ ] Gate: `cargo test --test guard_treg && cargo clippy -- -D warnings`
 
