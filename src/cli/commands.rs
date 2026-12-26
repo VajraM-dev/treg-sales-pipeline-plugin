@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 
 use super::menu::{self, Item};
-use super::output::{Output, table};
+use super::output::{Output, clean, table};
 use crate::error::{Error, Kind, Result};
 use crate::model::{
     BudgetView, CampaignState, ContactFilter, Detail, Fit, MessageView, NewBet, NewContact,
@@ -128,7 +128,7 @@ pub enum Command {
     },
     #[command(
         about = "Add or finish browser requests",
-        after_help = "Example:\n  pipeline request finish 1 --result \"Done\""
+        after_help = "Example:\n  pipeline request finish 1 --file result.txt"
     )]
     Request {
         #[command(subcommand)]
@@ -407,7 +407,7 @@ pub enum ContactCommand {
     Show { person: i64 },
     #[command(
         about = "Add or update a contact",
-        after_help = "Example:\n  pipeline contact add --name \"Sam Lee\" --email sam@sample.example --source-label \"Team page\" --source-url https://sample.example/team"
+        after_help = "Example:\n  pipeline contact add --file contact.json"
     )]
     Add(ContactArgs),
     #[command(
@@ -559,7 +559,7 @@ pub enum LeadCommand {
     },
     #[command(
         about = "Log a reply",
-        after_help = "Example:\n  pipeline lead reply 1 interested --text \"Send a proposal.\""
+        after_help = "Example:\n  pipeline lead reply 1 interested --file reply.txt"
     )]
     Reply {
         lead: i64,
@@ -700,7 +700,7 @@ pub enum BudgetCommand {
 pub enum RequestCommand {
     #[command(
         about = "Finish a claimed request",
-        after_help = "Example:\n  pipeline request finish 1 --result \"Done\""
+        after_help = "Example:\n  pipeline request finish 1 --file result.txt"
     )]
     Finish {
         id: i64,
@@ -925,7 +925,7 @@ fn read_json<T: DeserializeOwned>(path: &str) -> Result<T> {
 }
 
 fn prompt(label: &str) -> Result<String> {
-    print!("{label}: ");
+    print!("{}: ", clean(label));
     io::stdout().flush()?;
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
@@ -1342,12 +1342,20 @@ fn cmd_contact(command: ContactCommand) -> Result<Answer> {
                 }
             }
             let mut s = open_store()?;
-            service::delete_person(&mut s, person)?;
-            Answer::new(
-                json!({}),
-                &["pipeline contact list"],
-                "Deleted the contact.",
-            )
+            let report = service::delete_person_report(&mut s, person)?;
+            let text = if report.removed.is_empty() {
+                format!(
+                    "Deleted the contact. No backup or export copies were found. {}",
+                    report.note
+                )
+            } else {
+                format!(
+                    "Deleted the contact. Removed from the data folder: {}. {}",
+                    report.removed.join(", "),
+                    report.note
+                )
+            };
+            Answer::new(report, &["pipeline contact list"], text)
         }
         ContactCommand::Optout { person } => {
             let mut s = open_store()?;
@@ -1937,24 +1945,59 @@ fn cmd_import(from: &Path, yes: bool) -> Result<Answer> {
     Answer::new(report, &["pipeline contact list"], text)
 }
 
+fn write_new_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(bytes)
+}
+
 fn cmd_export(target: Option<PathBuf>) -> Result<Answer> {
     let s = open_store()?;
     let profile = current_profile_id(&s)?;
     let bytes = export::workbook(&s, profile)?;
     let path = match target {
-        Some(path) => path,
-        None => store::home()?.join(format!(
-            "pipeline-export-{}-{}.xlsx",
-            profile,
-            crate::today()
-        )),
+        Some(path) => {
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            if let Err(error) = write_new_file(&path, &bytes) {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    return Err(usage(format!(
+                        "The file {} already exists. Choose another name.",
+                        path.display()
+                    )));
+                }
+                return Err(error.into());
+            }
+            path
+        }
+        None => {
+            let home = store::home()?;
+            std::fs::create_dir_all(&home)?;
+            let base = format!("pipeline-export-{}-{}", profile, crate::today());
+            let mut number = 1u32;
+            loop {
+                let name = if number == 1 {
+                    format!("{base}.xlsx")
+                } else {
+                    format!("{base}-{number}.xlsx")
+                };
+                let path = home.join(name);
+                match write_new_file(&path, &bytes) {
+                    Ok(()) => break path,
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        number = number.saturating_add(1);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
     };
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(&path, bytes)?;
     let shown = path.to_string_lossy().to_string();
     let text = format!("Wrote {shown}.");
     Answer::new(json!({"path": shown}), &["pipeline open"], text)
@@ -2119,7 +2162,21 @@ fn cmd_completions(shell: Shell) -> Result<Answer> {
 #[cfg(not(windows))]
 fn run_installer() -> Result<String> {
     let script = include_str!("../../install/install.sh");
-    let output = Process::new("sh").arg("-c").arg(script).output()?;
+    let output = Process::new("bash")
+        .arg("-c")
+        .arg(script)
+        .output()
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                Error::new(
+                    Kind::Failure,
+                    "storage",
+                    "The installer needs bash, but bash was not found. Install bash and try again.",
+                )
+            } else {
+                Error::from(error)
+            }
+        })?;
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(Error::new(
@@ -2295,10 +2352,13 @@ fn default_command() -> Result<Answer> {
                             report.counts.people,
                             plural(report.counts.people, "person", "people")
                         ),
-                        Err(error) => println!("The import failed: {}", error.message),
+                        Err(error) => println!("The import failed: {}", clean(&error.message)),
                     },
                     Err(error) => {
-                        println!("The version 1.x data could not be read: {}", error.message)
+                        println!(
+                            "The version 1.x data could not be read: {}",
+                            clean(&error.message)
+                        )
                     }
                 }
             }
@@ -2307,7 +2367,12 @@ fn default_command() -> Result<Answer> {
         if confirm("Open the dashboard with invented demo data?")? {
             match cmd_open(true) {
                 Ok(answer) => answer.output.print(false, &answer.text),
-                Err(error) => println!("The demo dashboard could not start: {}", error.message),
+                Err(error) => {
+                    println!(
+                        "The demo dashboard could not start: {}",
+                        clean(&error.message)
+                    )
+                }
             }
         }
     }
@@ -2387,13 +2452,13 @@ fn setup_profile(s: &mut Store) -> Result<()> {
         calendar_url: None,
     };
     let profile = service::create_profile(s, new)?;
-    println!("Created profile {} ({}).", profile.name, profile.id);
+    println!("Created profile {} ({}).", clean(&profile.name), profile.id);
     Ok(())
 }
 
 fn report_treg() {
     match find_treg().and_then(|client| client.check()) {
-        Ok(version) => println!("treg {version} is ready."),
+        Ok(version) => println!("treg {} is ready.", clean(&version)),
         Err(_) => println!(
             "treg was not found. Install it from https://treg.to/llms.txt when you need research."
         ),

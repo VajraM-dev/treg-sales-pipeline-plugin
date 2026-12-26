@@ -53,11 +53,25 @@ impl Output {
         if !self.ok
             && let Some(error) = &self.error
         {
-            println!("{}", error.message);
+            println!("{}", clean(&error.message));
             return;
         }
-        println!("{text}");
+        println!("{}", clean(text));
     }
+}
+
+/// Removes control characters from text for the terminal, keeping newline and tab.
+pub fn clean(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect()
+}
+
+fn one_line(text: &str) -> String {
+    clean(text)
+        .chars()
+        .map(|c| if matches!(c, '\n' | '\t') { ' ' } else { c })
+        .collect()
 }
 
 /// A plain text table that fits `width` columns.
@@ -67,13 +81,13 @@ pub fn table(headers: &[&str], rows: &[Vec<String>], width: usize) -> String {
         return String::new();
     }
 
-    let header: Vec<String> = headers.iter().map(|h| clean(h)).collect();
+    let header: Vec<String> = headers.iter().map(|h| one_line(h)).collect();
     let rows: Vec<Vec<String>> = rows
         .iter()
         .map(|row| {
             (0..cols)
                 .map(|i| match row.get(i) {
-                    Some(cell) => clean(cell),
+                    Some(cell) => one_line(cell),
                     None => String::new(),
                 })
                 .collect()
@@ -128,15 +142,6 @@ pub fn table(headers: &[&str], rows: &[Vec<String>], width: usize) -> String {
         lines.push(render(row));
     }
     lines.join("\n")
-}
-
-fn clean(text: &str) -> String {
-    text.chars()
-        .map(|c| match c {
-            '\n' | '\r' | '\t' => ' ',
-            other => other,
-        })
-        .collect()
 }
 
 fn fit(text: &str, width: usize) -> String {
@@ -199,5 +204,13 @@ mod tests {
         let out = table(&["Name", "Company"], &rows, 24);
         assert!(out.lines().all(|line| line.chars().count() <= 24));
         assert!(out.lines().next().unwrap().starts_with("Name"));
+    }
+
+    #[test]
+    fn clean_removes_control_characters_and_keeps_newline_and_tab() {
+        assert_eq!(
+            clean("\x1b[31mSam\x1b[0m\x07\r\nnext\tline"),
+            "[31mSam[0m\nnext\tline"
+        );
     }
 }

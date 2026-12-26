@@ -10,6 +10,7 @@ use crossterm::{
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 
+use super::output::clean;
 use crate::Result;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -126,6 +127,7 @@ fn draw(heading: &str, items: &[Item], selected: usize) -> io::Result<()> {
         Ok((w, _)) => usize::from(w).max(1),
         Err(_) => 80,
     };
+    let heading = clean(heading);
     let mut screen = String::new();
     for line in heading.lines() {
         screen.push_str(&clip(line, width));
@@ -134,7 +136,8 @@ fn draw(heading: &str, items: &[Item], selected: usize) -> io::Result<()> {
     screen.push_str("\r\n");
     for (i, item) in items.iter().enumerate() {
         let marker = if i == selected { ">" } else { " " };
-        let line = format!("{marker} {}  {}", item.key, item.label);
+        let label = clean(&item.label);
+        let line = format!("{marker} {}  {label}", item.key);
         screen.push_str(&clip(&line, width));
         screen.push_str("\r\n");
     }

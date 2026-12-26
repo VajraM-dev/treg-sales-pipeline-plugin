@@ -1,5 +1,6 @@
 use jiff::civil::Date;
 use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
 
 use crate::Result;
 use crate::error::{Error, Kind};
@@ -616,7 +617,18 @@ pub fn correct_opt_out(s: &mut Store, person_id: i64, reason: &str, via: &str) -
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DeleteReport {
+    pub removed: Vec<String>,
+    pub note: String,
+}
+
 pub fn delete_person(s: &mut Store, person_id: i64) -> Result<()> {
+    delete_person_report(s, person_id)?;
+    Ok(())
+}
+
+pub fn delete_person_report(s: &mut Store, person_id: i64) -> Result<DeleteReport> {
     s.write(|tx| {
         let person = person_or_err(tx, person_id)?;
         let routes = contact_store::routes(tx, person.id)?;
@@ -658,7 +670,28 @@ pub fn delete_person(s: &mut Store, person_id: i64) -> Result<()> {
         Ok(())
     })?;
     s.read().execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
-    Ok(())
+    let (removed, left) = match s.folder() {
+        Some(folder) => crate::store::remove_copies(&folder)?,
+        None => Default::default(),
+    };
+    let names = |paths: Vec<std::path::PathBuf>| -> Vec<String> {
+        paths
+            .into_iter()
+            .filter_map(|path| path.file_name()?.to_str().map(str::to_string))
+            .collect()
+    };
+    let left = names(left);
+    let mut note = "Exports saved elsewhere must be deleted by hand.".to_string();
+    if !left.is_empty() {
+        note = format!(
+            "These copies are in use and still hold their details. Close and delete them: {}. {note}",
+            left.join(", ")
+        );
+    }
+    Ok(DeleteReport {
+        removed: names(removed),
+        note,
+    })
 }
 
 #[cfg(test)]
