@@ -1,6 +1,6 @@
 'use strict';
 const { test: base, expect } = require('@playwright/test');
-const { start } = require('./server');
+const { start, load } = require('./server');
 
 // Every test gets fresh data, and fails on a script error, a blocked resource or a browser dialog.
 const test = base.extend({
@@ -38,12 +38,14 @@ async function drag(page, from, to) {
   await page.mouse.up();
 }
 
-test('all four pages load', async ({ page, app }) => {
+test('all five pages load', async ({ page, app }) => {
   await open(page, app);
   await expect(heading(page)).toHaveText('Ines Fabre');
+  await nav(page, 'Plan');
+  await expect(page.locator('#plan h1')).toHaveText('No plan yet.');
   await nav(page, 'Pipeline');
   await expect(page.locator('#pipe .k')).toHaveCount(11);
-  await nav(page, 'Bets');
+  await nav(page, 'Campaigns');
   await expect(page.locator('#bets .bet')).toHaveCount(4);
   await nav(page, 'Contacts');
   await expect(page.locator('#ct tr')).toHaveCount(app.db.contacts.people.length);
@@ -97,12 +99,12 @@ for (const [status, title, fill, submit, body] of followUps) {
   });
 }
 
-test('starting a bet asks for a budget, and Cancel sends nothing', async ({ page, app }) => {
+test('starting a campaign asks for a budget, and Cancel sends nothing', async ({ page, app }) => {
   await open(page, app);
-  await nav(page, 'Bets');
+  await nav(page, 'Campaigns');
   const bet = page.locator('.bet', { hasText: 'Manufacturers planning stock in spreadsheets' });
-  await bet.getByRole('button', { name: 'Start this bet' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Approve a budget for this bet' });
+  await bet.getByRole('button', { name: 'Start this campaign' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Approve a budget for this campaign' });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText('Nothing is spent until research runs, and never more than this');
   await expect(dialog.getByLabel('Budget in US dollars')).toHaveValue('3');
@@ -111,12 +113,12 @@ test('starting a bet asks for a budget, and Cancel sends nothing', async ({ page
   expect(posted(app, '/api/bets/3/start')).toHaveLength(0);
 });
 
-test('starting a bet refuses an empty or zero budget and says why', async ({ page, app }) => {
+test('starting a campaign refuses an empty or zero budget and says why', async ({ page, app }) => {
   await open(page, app);
-  await nav(page, 'Bets');
+  await nav(page, 'Campaigns');
   const bet = page.locator('.bet', { hasText: 'Manufacturers planning stock in spreadsheets' });
-  await bet.getByRole('button', { name: 'Start this bet' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Approve a budget for this bet' });
+  await bet.getByRole('button', { name: 'Start this campaign' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Approve a budget for this campaign' });
   const amount = dialog.getByLabel('Budget in US dollars');
   await amount.fill('');
   await dialog.getByRole('button', { name: 'Approve and start' }).click();
@@ -129,12 +131,12 @@ test('starting a bet refuses an empty or zero budget and says why', async ({ pag
   await expect(dialog).toBeVisible();
 });
 
-test('starting a bet sends the confirmed amount', async ({ page, app }) => {
+test('starting a campaign sends the confirmed amount', async ({ page, app }) => {
   await open(page, app);
-  await nav(page, 'Bets');
+  await nav(page, 'Campaigns');
   const bet = page.locator('.bet', { hasText: 'Manufacturers planning stock in spreadsheets' });
-  await bet.getByRole('button', { name: 'Start this bet' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Approve a budget for this bet' });
+  await bet.getByRole('button', { name: 'Start this campaign' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Approve a budget for this campaign' });
   await dialog.getByLabel('Budget in US dollars').fill('7.25');
   await dialog.getByRole('button', { name: 'Approve and start' }).click();
   await expect(dialog).toBeHidden();
@@ -394,7 +396,7 @@ test('390 pixels wide without sideways scrolling', async ({ page, app }) => {
   await nav(page, 'Pipeline');
   await expect(page.locator('#pipe .k').first()).toBeVisible();
   await fits('pipeline'); // the five columns scroll inside their own strip
-  await nav(page, 'Bets');
+  await nav(page, 'Campaigns');
   await expect(page.locator('#bets .bet').first()).toBeVisible();
   await fits('bets');
   await nav(page, 'Contacts');
@@ -472,7 +474,7 @@ test('the demo label shows in the header on every page when data is invented', a
   const badge = page.locator('#dm');
   await expect(badge).toHaveText('Demo, invented data');
   await expect(badge).toBeVisible();
-  for (const name of ['Pipeline', 'Bets', 'Contacts', 'Today']) {
+  for (const name of ['Pipeline', 'Plan', 'Campaigns', 'Contacts', 'Today']) {
     await nav(page, name);
     await expect(badge).toHaveText('Demo, invented data');
     await expect(badge).toBeVisible();
@@ -483,7 +485,7 @@ test('the demo label is absent for real data', async ({ page, app }) => {
   app.db.state.demo = false;
   await open(page, app);
   await expect(page.locator('#dm')).toHaveCount(0);
-  await nav(page, 'Bets');
+  await nav(page, 'Campaigns');
   await expect(page.locator('#dm')).toHaveCount(0);
 });
 
@@ -745,20 +747,20 @@ test('a lead without a saved message saves before I sent it', async ({ page, app
   await expect(toast(page)).toContainText('Owen Achterberg marked as sent');
 });
 
-test('Use in another bet offers no Undo', async ({ page, app }) => {
+test('Use in another campaign offers no Undo', async ({ page, app }) => {
   await open(page, app);
   await nav(page, 'Contacts');
   await page.getByRole('button', { name: 'Hugo Perrin' }).click();
   const panel = page.getByRole('dialog', { name: 'Hugo Perrin' });
-  await panel.getByRole('button', { name: 'Use in another bet' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Use Hugo Perrin in a bet' });
-  await dialog.getByRole('button', { name: 'Add to bet' }).click();
+  await panel.getByRole('button', { name: 'Use in another campaign' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Use Hugo Perrin in a campaign' });
+  await dialog.getByRole('button', { name: 'Add to campaign' }).click();
   await expect.poll(() => posted(app, '/api/contacts/11/bet')).toHaveLength(1);
   await expect(toast(page)).toContainText('Hugo Perrin added to');
   await expect(toast(page).getByRole('button', { name: 'Undo' })).toHaveCount(0);
 });
 
-test('contact panel reply, call and snooze use the active lead and name its bet', async ({ page, app }) => {
+test('contact panel reply, call and snooze use the active lead and name its campaign', async ({ page, app }) => {
   app.db.contact.leads[0].status = 'closed';
   app.db.contact.leads[1].status = 'waiting';
   await open(page, app);
@@ -816,12 +818,12 @@ test('a new state.today reloads the page after editing ends, not while typing', 
 test('Why now says No recent signal and shows an old signal under Earlier signal with its date', async ({ page, app }) => {
   const lead = app.db.today.replies[0];
   lead.reason_now = false;
-  lead.signal.dated_on = '2026-09-01';
+  lead.signals[0].dated_on = '2026-09-01';
   await open(page, app);
   const fact = page.locator('#today .fact');
   await expect(fact).toContainText('No recent signal');
   await expect(fact).toContainText('Earlier signal');
-  await expect(fact).toContainText(lead.signal.fact);
+  await expect(fact).toContainText(lead.signals[0].fact);
   await expect(fact).toContainText('1 Sep');
 });
 
@@ -870,3 +872,281 @@ test('a name on the board opens the contact', async ({ page, app }) => {
   await expect(page.getByRole('dialog').first()).toBeVisible();
   expect(text).not.toBe('');
 });
+
+const PLAN_STATES = {
+  draft: { limit_micro: null, charged_micro: 0, reserved_micro: 0, left_micro: 0, unallocated_micro: 0, approved_at: null, log: [] },
+  approved: {},
+  finished: { summary: 'Seven people are ready. Wholesalers fit best.', ended_at: '2027-01-12T11:00:00Z' },
+  stopped: { ended_at: '2027-01-12T11:00:00Z' }
+};
+function setPlan(app, state) {
+  const plan = Object.assign(load('plan'), { state }, PLAN_STATES[state]);
+  if (state === 'draft') {
+    for (const step of plan.steps) Object.assign(step, { state: 'todo', note: '' });
+    for (const c of plan.campaigns) {
+      for (const key of Object.keys(c)) if (typeof c[key] === 'number' && key !== 'campaign_id') c[key] = 0;
+    }
+  }
+  app.db.plan = plan;
+  return plan;
+}
+const openPlan = async (page, app) => {
+  await open(page, app);
+  await nav(page, 'Plan');
+};
+const planPage = page => page.locator('#plan');
+const budget = page => page.getByLabel('Budget in US dollars');
+
+test('no plan says what to tell Claude, and shows no notice', async ({ page, app }) => {
+  await openPlan(page, app);
+  await expect(planPage(page)).toContainText('Tell Claude what you sell, to whom and where.');
+  await expect(page.locator('#notice')).toBeHidden();
+});
+
+test('a draft plan explains the steps and the money, and Approve sends the amount', async ({ page, app }) => {
+  const plan = setPlan(app, 'draft');
+  await openPlan(page, app);
+  const box = planPage(page);
+  await expect(box.locator('h1')).toHaveText('Here is what will happen');
+  await expect(box.locator('.steps li')).toHaveCount(5);
+  for (const text of [
+    plan.campaigns[0].title, 'food wholesaler', 'Head of operations, Owner', 'Ireland and France', plan.campaigns[0].evidence,
+    'Stops when the budget is used or no good companies are left',
+    'Never sends anything. Never spends more than you approve.',
+    'Claude then runs all the steps on its own. You can stop it at any time.'
+  ]) await expect(box).toContainText(text);
+  await expect(budget(page)).toHaveValue('10.00');
+  for (const [wrong, why] of [['', 'Enter a budget'], ['ten', 'Enter a budget'], ['0', 'more than 0']]) {
+    await budget(page).fill(wrong);
+    await page.getByRole('button', { name: 'Approve and start' }).click();
+    await expect(toast(page)).toContainText(why);
+  }
+  expect(app.requests).toHaveLength(0);
+  await budget(page).fill('12.5');
+  await page.getByRole('button', { name: 'Approve and start' }).click();
+  await expect(box.locator('h1')).toHaveText('Next, step 1 of 5: Find companies');
+  expect(app.requests).toEqual([{ method: 'POST', path: '/api/plan/1/approve', body: { budget_usd: '12.50' } }]);
+  await expect(toast(page)).toContainText('Approved, up to $12.50.');
+  await expect(toast(page).getByRole('button', { name: 'Undo' })).toHaveCount(0);
+  await expect(page.locator('#notice')).toBeHidden();
+});
+
+test('a waiting plan shows a notice on every page, with a button to it', async ({ page, app }) => {
+  setPlan(app, 'draft');
+  await open(page, app);
+  const notice = page.locator('#notice');
+  for (const name of ['Pipeline', 'Campaigns', 'Contacts', 'Plan', 'Today']) {
+    await nav(page, name);
+    await expect(notice).toContainText('A plan is waiting for your approval');
+  }
+  await notice.getByRole('button', { name: 'See the plan' }).click();
+  await expect(planPage(page).locator('h1')).toHaveText('Here is what will happen');
+});
+
+test('a running plan shows the step, the money, each campaign and what happened', async ({ page, app }) => {
+  setPlan(app, 'approved');
+  await openPlan(page, app);
+  const box = planPage(page);
+  await expect(box.locator('h1')).toHaveText('Step 3 of 5: Find the right people');
+  await expect(box.locator('[aria-current=step]')).toContainText('Doing now');
+  await expect(box.locator('.steps li').first()).toContainText(/24 found.*Done/);
+  await expect(box.locator('.money')).toContainText('$1.20 spent of $10.00');
+  await expect(box.locator('.money')).toContainText('$8.75 left');
+  expect(await box.locator('progress').evaluate(n => n.position)).toBeCloseTo(0.12);
+  const numbers = box.locator('.card', { hasText: 'Order desks at wholesalers' }).locator('.nums > div');
+  await expect(numbers).toHaveText(['14companies found', '9that fit', '12people', '6ready to email', '$0.90spent', '$4.00set aside']);
+  await expect(box.locator('.log li')).toHaveCount(2);
+  await expect(box.locator('.log')).toContainText('Moved $1.00 here');
+});
+
+test('Stop asks first, and Cancel sends nothing', async ({ page, app }) => {
+  setPlan(app, 'approved');
+  await openPlan(page, app);
+  const dialog = page.getByRole('dialog', { name: 'Stop the plan?' });
+  await page.getByRole('button', { name: 'Stop', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+  expect(app.requests).toHaveLength(0);
+  await page.getByRole('button', { name: 'Stop', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Yes, stop the plan' }).click();
+  await expect(planPage(page).locator('h1')).toHaveText('The plan was stopped');
+  expect(app.requests.map(r => r.path)).toEqual(['/api/plan/1/stop']);
+});
+
+test('Raise the budget takes a new total above the old one', async ({ page, app }) => {
+  setPlan(app, 'approved');
+  await openPlan(page, app);
+  await page.getByRole('button', { name: 'Raise the budget' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Raise the budget' });
+  const total = dialog.getByLabel('New total in US dollars');
+  await expect(total).toHaveValue('10.00');
+  await dialog.getByRole('button', { name: 'Approve the new total' }).click();
+  await expect(toast(page)).toContainText('Enter more than $10.00.');
+  expect(app.requests).toHaveLength(0);
+  await total.fill('15');
+  await dialog.getByRole('button', { name: 'Approve the new total' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(planPage(page).locator('.money')).toContainText('$1.20 spent of $15.00');
+  expect(posted(app, '/api/plan/1/approve').map(r => r.body)).toEqual([{ budget_usd: '15.00' }]);
+});
+
+for (const [state, title] of [['finished', 'The plan is finished'], ['stopped', 'The plan was stopped']]) {
+  test(`a ${state} plan shows the result and leads to Today`, async ({ page, app }) => {
+    const plan = setPlan(app, state);
+    await openPlan(page, app);
+    const box = planPage(page);
+    await expect(box.locator('h1')).toHaveText(title);
+    if (plan.summary) await expect(box).toContainText(plan.summary);
+    await expect(box).toContainText('$1.20 spent of $10.00');
+    await expect(box).toContainText('7 people are ready to email');
+    await expect(page.locator('#notice')).toBeHidden();
+    await box.getByRole('button', { name: 'Go to Today' }).click();
+    await expect(heading(page)).toHaveText('Ines Fabre');
+  });
+}
+
+test('the plan page follows Claude by itself', async ({ page, app }) => {
+  const plan = setPlan(app, 'approved');
+  await openPlan(page, app);
+  await expect(planPage(page).locator('h1')).toContainText('Step 3 of 5');
+  plan.steps[2].state = 'done';
+  plan.steps[3].state = 'doing';
+  app.db.state.revision += 1;
+  await expect(planPage(page).locator('h1')).toHaveText('Step 4 of 5: Find and check emails', { timeout: 6000 });
+});
+
+test('the plan page waits while the budget is typed, and keeps the amount after', async ({ page, app }) => {
+  const plan = setPlan(app, 'draft');
+  await openPlan(page, app);
+  await budget(page).fill('4');
+  plan.campaigns[0].title = 'Order desks at bakeries';
+  app.db.state.revision += 1;
+  await page.waitForTimeout(2800);
+  await expect(planPage(page)).toContainText('Order desks at wholesalers');
+  await expect(budget(page)).toBeFocused();
+  await page.locator('#plan-title').click();
+  await expect(planPage(page)).toContainText('Order desks at bakeries');
+  await expect(budget(page)).toHaveValue('4');
+});
+
+test('a reload does not swallow a click on Approve', async ({ page, app }) => {
+  const plan = setPlan(app, 'draft');
+  await openPlan(page, app);
+  await budget(page).fill('4');
+  plan.campaigns[0].title = 'Order desks at bakeries';
+  app.db.state.revision += 1;
+  await page.waitForTimeout(2800);
+  await page.getByRole('button', { name: 'Approve and start' }).hover();
+  await page.mouse.down();
+  await page.waitForTimeout(500);
+  await page.mouse.up();
+  await expect.poll(() => posted(app, '/api/plan/1/approve').map(r => r.body)).toEqual([{ budget_usd: '4.00' }]);
+});
+
+test('Today shows what Claude is doing, with a link to the plan', async ({ page, app }) => {
+  setPlan(app, 'approved');
+  await open(page, app);
+  const line = page.locator('#notice').getByRole('button');
+  await expect(line).toHaveText('Claude is working: step 3 of 5, find the right people. $1.20 of $10.00');
+  await nav(page, 'Pipeline');
+  await expect(page.locator('#notice')).toBeHidden();
+  await nav(page, 'Today');
+  await line.click();
+  await expect(planPage(page).locator('h1')).toHaveText('Step 3 of 5: Find the right people');
+});
+
+test('an empty Today says what comes next', async ({ page, app }) => {
+  for (const list of ['replies', 'followups', 'first_messages']) app.db.today[list] = [];
+  for (const [state, title] of [
+    [null, 'Nobody to write to'], ['draft', 'Your plan comes first'],
+    ['approved', 'Claude is looking for people'], ['finished', 'You are done for today']
+  ]) {
+    if (state) setPlan(app, state);
+    if (state === null) await page.goto(app.url);
+    else await page.reload();
+    await expect(page.locator('#today .clear h1')).toHaveText(title);
+  }
+});
+
+test('Today lists all ready people and suggests how many to write to', async ({ page, app }) => {
+  const { today } = app.db;
+  for (let i = 0; i < 6; i++) today.first_messages.push({ ...today.first_messages[0], lead_id: 50 + i, person_id: 50 + i, name: `Person ${i}` });
+  await page.goto(app.url);
+  await expect(page.locator('.rail h1')).toHaveText('10 people today');
+  await expect(page.locator('.rail .q')).toHaveCount(10);
+  await expect(page.locator('.rail h2').last()).toHaveText('First messageSuggested today: 1');
+  today.suggested_today = 8;
+  await page.reload();
+  await expect(page.locator('.rail h2').last()).toHaveText('First message');
+});
+
+test('the side column shows every signal and all that is known', async ({ page, app }) => {
+  const lead = app.db.today.replies[0];
+  lead.signals.push({ ...lead.signals[0], id: 90, fact: 'Opened a second office.', dated_on: '2026-12-01' });
+  lead.warning = 'This address is shared by a team.';
+  await open(page, app);
+  const side = page.locator('#today .side');
+  await expect(side.locator('h2')).toHaveText(['Why now', 'Why this person', 'Our guess, not confirmed', 'About', 'History']);
+  await expect(side.locator('.sig')).toHaveCount(2);
+  for (const text of [
+    'Opened a second office.', 'Good fit', lead.fit_reason, lead.industry, lead.size, `${lead.city}, ${lead.country}`,
+    lead.domain, 'Verified', `${lead.source_label}, 4 Jan`, lead.warning
+  ]) await expect(side).toContainText(text);
+  await expect(side.getByRole('link', { name: lead.domain })).toHaveAttribute('href', `https://${lead.domain}`);
+});
+
+test('the side column leaves out what is not known', async ({ page, app }) => {
+  Object.assign(app.db.today.replies[0], {
+    signal: null, signals: [], reason_now: false, why_person: '', guess: '', fit: null, fit_reason: '', industry: '', size: '',
+    city: '', country: '', domain: null, routes: [], source_label: '', source_url: '', found_on: '', warning: null, history: []
+  });
+  await open(page, app);
+  await expect(page.locator('#today .side section')).toHaveCount(0);
+  await expect(page.locator('#today')).not.toContainText(/not recorded/i);
+});
+
+test('a campaign in an open plan shows its share, not the budget form', async ({ page, app }) => {
+  const plan = setPlan(app, 'approved');
+  plan.campaigns[1].campaign_id = 3; // a suggested one
+  await open(page, app);
+  await nav(page, 'Campaigns');
+  const first = page.locator('.bet').nth(0);
+  await expect(first).toContainText('Its share of the plan: $4.00. Spent $0.90, left $3.05.');
+  const suggested = page.locator('.bet').nth(2);
+  await expect(suggested.getByRole('button', { name: 'Start this campaign' })).toHaveCount(0);
+  await suggested.getByRole('button', { name: 'See the plan' }).click();
+  await expect(planPage(page).locator('h1')).toContainText('Step 3 of 5');
+});
+
+for (const [name, button, only, file] of [
+  ['Today', 'Export today', 'today', 'pipeline-today.xlsx'], ['Pipeline', 'Export pipeline', 'pipeline', 'pipeline-board.xlsx']
+]) {
+  test(`${button} downloads that sheet`, async ({ page, app }) => {
+    await open(page, app);
+    await nav(page, name);
+    const asked = page.waitForRequest('**/api/export.xlsx*');
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: button }).click();
+    expect(new URL((await asked).url()).search).toBe(`?only=${only}`);
+    expect((await asked).headers()['x-pipeline-token']).toBe(app.token);
+    expect((await download).suggestedFilename()).toBe(file);
+  });
+}
+
+for (const width of [1280, 390]) {
+  test(`every plan state fits ${width} pixels`, async ({ page, app }, info) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(app.url);
+    for (const state of [null, ...Object.keys(PLAN_STATES)]) {
+      if (state) setPlan(app, state);
+      await page.reload();
+      for (const name of ['Today', 'Plan', 'Campaigns', 'Pipeline']) {
+        await nav(page, name);
+        await expect(page.locator('.view.on')).not.toContainText('Loading');
+        const wide = await page.evaluate(() => [document.documentElement, document.querySelector('.view.on')]
+          .filter(n => n.scrollWidth > n.clientWidth).length);
+        expect.soft(wide, `${name}, ${state}`).toBe(0);
+      }
+    }
+  });
+}

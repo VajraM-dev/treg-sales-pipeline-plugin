@@ -18,6 +18,7 @@ const load = name => JSON.parse(fs.readFileSync(path.join(WEB, 'fixtures', name 
 async function start() {
   const db = {};
   for (const name of ['state', 'today', 'board', 'bets', 'contacts', 'contact']) db[name] = load(name);
+  db.plan = null; // a test sets the state it needs, from load('plan')
   const requests = []; // every POST and DELETE: { method, path, body }
   const history = []; // snapshots for undo
   let origin = '';
@@ -189,6 +190,7 @@ async function start() {
       if (p === '/api/state') return db.state;
       if (p === '/api/today') return db.today;
       if (p === '/api/board') return db.board;
+      if (p === '/api/plan') return db.plan;
       if (p === '/api/bets') return db.bets;
       if (p === '/api/contacts') return contacts(url.searchParams);
       if ((m = p.match(/^\/api\/contacts\/(\d+)$/))) return contact(Number(m[1])) || undefined;
@@ -198,8 +200,9 @@ async function start() {
     if (p === '/api/undo') {
       const last = history.pop();
       if (!last) return fail('There is nothing to undo.');
-      const revision = db.state.revision;
-      Object.assign(db, JSON.parse(last));
+      const { revision } = db.state;
+      const { plan } = db; // approving and stopping cannot be undone
+      Object.assign(db, JSON.parse(last), { plan });
       db.state.revision = revision + 1;
       return 'Saved a draft';
     }
@@ -220,6 +223,31 @@ async function start() {
         text: b.text || '', state: 'waiting', result: null, created_at: '2027-01-12T09:00:00Z'
       });
       return {};
+    }
+    if ((m = p.match(/^\/api\/plan\/(\d+)\/(approve|stop)$/))) {
+      const { plan } = db;
+      if (!plan || plan.plan_id !== Number(m[1]) || !['draft', 'approved'].includes(plan.state)) return fail('That plan is not open.');
+      const at = '2027-01-12T10:00:00Z';
+      const total = key => plan.campaigns.reduce((sum, c) => sum + c[key], 0);
+      if (m[2] === 'approve') {
+        const micro = Math.round(Number(body.budget_usd) * 1e6);
+        if (!(micro > 0)) return fail('Enter a budget above 0.');
+        if (plan.state === 'draft') {
+          for (const c of plan.campaigns) {
+            c.allocated_micro = Math.floor(micro / 2 / plan.campaigns.length);
+            c.left_micro = c.allocated_micro;
+          }
+          plan.approved_at = at;
+        } else if (micro < total('allocated_micro')) return fail('The budget is below what the campaigns already have.');
+        Object.assign(plan, { state: 'approved', limit_micro: micro });
+        plan.log.unshift({ at, campaign_id: null, campaign: null, text: `Approved $${(micro / 1e6).toFixed(2)}.` });
+      } else {
+        for (const c of plan.campaigns) Object.assign(c, { allocated_micro: c.charged_micro + c.reserved_micro, left_micro: 0 });
+        Object.assign(plan, { state: 'stopped', ended_at: at });
+      }
+      plan.left_micro = (plan.limit_micro || 0) - plan.charged_micro - plan.reserved_micro;
+      plan.unallocated_micro = (plan.limit_micro || 0) - total('allocated_micro');
+      return plan;
     }
     if (p === '/api/profile') {
       db.state.profile = db.state.profiles.find(x => x.id === body.id);
@@ -321,6 +349,12 @@ async function start() {
           if (signIn) return codes.delete(body.code) ? json(200, { token }) : json(401, null, 'Open the dashboard with: pipeline open');
           requests.push({ method: req.method, path: url.pathname, body });
         }
+        if (url.pathname === '/api/export.xlsx') {
+          const only = url.searchParams.get('only') || 'all';
+          return ['all', 'today', 'pipeline'].includes(only)
+            ? send(200, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', only)
+            : json(400, null, 'Export today, pipeline or everything.');
+        }
         const data = handle(req.method, url, body);
         if (data === undefined) return json(404, null, 'Not found.');
         if (data && data.__fail) return json(409, null, data.__fail);
@@ -341,4 +375,4 @@ async function start() {
   return { url: `${origin}/#c=${code}`, token, db, requests, stop, restart: () => listen(port) };
 }
 
-module.exports = { start };
+module.exports = { start, load };

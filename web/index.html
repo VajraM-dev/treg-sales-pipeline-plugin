@@ -12,8 +12,9 @@
     <select id="prof" aria-label="Profile"></select>
     <nav aria-label="Pages">
       <button type="button" data-v="today" aria-current="true">Today</button>
+      <button type="button" data-v="plan" data-p="agency">Plan</button>
       <button type="button" data-v="pipe">Pipeline</button>
-      <button type="button" data-v="bets" data-p="agency">Bets</button>
+      <button type="button" data-v="bets" data-p="agency">Campaigns</button>
       <button type="button" data-v="people" data-p="agency">Contacts</button>
     </nav>
     <span class="week" id="wk"></span>
@@ -26,18 +27,21 @@
     <div class="det"></div>
   </main>
 
+  <main class="view plc" id="plan"></main>
+
   <main class="view" id="pipe">
     <div class="ph">
       <h1>Pipeline</h1>
       <p>Drag a card, or use its status menu.</p>
+      <button type="button" class="btn s" id="export-pipe">Export pipeline</button>
     </div>
     <div class="cols"></div>
     <div class="shelf"></div>
   </main>
 
   <main class="view" id="bets">
-    <h1>Bets</h1>
-    <p>Each bet is one idea about who has a problem you can solve. Counts stay as plain numbers until there is enough to judge.</p>
+    <h1>Campaigns</h1>
+    <p>Each campaign is one idea about who has a problem you can solve. Counts stay as plain numbers until there is enough to judge.</p>
     <div id="bets-list"></div>
     <section id="opps" aria-label="Opportunities"></section>
   </main>
@@ -51,7 +55,7 @@
       <button type="button" class="btn" id="export">Export to Excel</button>
     </div>
     <div class="find">
-      <input id="cs" type="search" aria-label="Search contacts" placeholder="Search name, company, industry or bet">
+      <input id="cs" type="search" aria-label="Search contacts" placeholder="Search name, company, industry or campaign">
       <div class="fil" id="cf" role="group" aria-label="Filter contacts">
         <button type="button" data-filter="all" aria-pressed="true">All</button>
         <button type="button" data-filter="contacted" aria-pressed="false">Contacted</button>

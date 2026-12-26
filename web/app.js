@@ -43,7 +43,7 @@ const STATUS_LABELS = {
   closed: 'Closed'
 };
 const CONTACT_LABELS = {
-  no_bet: 'No bet',
+  no_bet: 'No campaign',
   not_ready: 'Not ready',
   ready: 'Ready',
   waiting: 'Waiting',
@@ -79,6 +79,7 @@ const S = {
   today: null,
   board: null,
   bets: null,
+  plan: undefined, // null when the profile has no plan
   contacts: null,
   contact: null,
   page: 'today',
@@ -89,6 +90,7 @@ const S = {
   loading: true,
   error: null,
   editing: false,
+  pressing: false,
   pollBusy: false,
   disconnected: false,
   signedOut: false,
@@ -315,6 +317,12 @@ const CURRENCY_DECIMALS = {
   TND: 3
 };
 
+// Money in a plan always shows cents, so amounts line up and compare at a glance.
+function planUsd(micro) {
+  const text = formatUsd(micro);
+  return text.includes('.') ? text : `${text}.00`;
+}
+
 function currencyDecimals(code) {
   const upper = String(code || '').trim().toUpperCase();
   return Object.prototype.hasOwnProperty.call(CURRENCY_DECIMALS, upper) ? CURRENCY_DECIMALS[upper] : 2;
@@ -342,6 +350,14 @@ function parseAmountToMinor(input, currency) {
 
 function parseDollarToMinor(input) {
   return parseAmountToMinor(input, 'USD');
+}
+
+// Returns the amount in cents, or null after saying what is wrong.
+function budgetCents(value) {
+  const cents = parseDollarToMinor(value);
+  if (cents > 0) return cents;
+  toast(cents === null ? 'Enter a budget in US dollars, like 3 or 3.00.' : 'The budget must be more than 0.');
+  return null;
 }
 
 function fitText(fit, reason) {
@@ -505,8 +521,19 @@ function renderHeader() {
   }
 }
 
+function planNotice() {
+  if (S.signedOut || S.loading || S.disconnected || S.error || !S.plan) return '';
+  if (S.plan.state === 'draft') return 'A plan is waiting for your approval';
+  return S.plan.state === 'approved' && S.page === 'today' ? planLine(S.plan) : '';
+}
+
 function renderNotice() {
   const notice = $('#notice');
+  const planText = planNotice();
+  const planKey = planText && `${S.page === 'plan'} ${planText}`;
+  // Drawing the same notice again would take the focus from its button and repeat it to screen readers.
+  if (planKey && notice.dataset.plan === planKey) return;
+  notice.dataset.plan = planKey;
   clear(notice);
   if (S.signedOut) {
     notice.hidden = false;
@@ -535,8 +562,29 @@ function renderNotice() {
     );
     return;
   }
-  notice.hidden = true;
+  notice.hidden = !planText;
   notice.className = 'notice';
+  if (!planText) return;
+  if (S.plan.state === 'approved') {
+    notice.append(el('button', { type: 'button', class: 'link', onclick: () => setPage('plan') }, planText));
+    return;
+  }
+  notice.append(el('b', {}, planText));
+  if (S.page !== 'plan') notice.append(el('button', { type: 'button', class: 'btn s', onclick: () => setPage('plan') }, 'See the plan'));
+}
+
+// The step being worked on, or the next one when Claude is between two steps.
+function currentStep(plan) {
+  return plan.steps.find(s => s.state === 'doing') || plan.steps.find(s => s.state === 'todo') || null;
+}
+
+function planLine(plan) {
+  const step = currentStep(plan);
+  const money = `${planUsd(plan.charged_micro)} of ${planUsd(plan.limit_micro)}`;
+  if (!step) return `All ${plan.steps.length} steps of the plan are done. ${money}`;
+  const title = step.title.charAt(0).toLowerCase() + step.title.slice(1);
+  const where = `step ${step.number} of ${plan.steps.length}, ${title}. ${money}`;
+  return step.state === 'doing' ? `Claude is working: ${where}` : `Plan approved. Next is ${where}`;
 }
 
 function todayEntries() {
@@ -634,14 +682,17 @@ function renderToday() {
     }
   }
   const dateValue = (S.state && S.state.today) || S.today.date;
-  rail.append(el('h1', {}, entries.length ? (entries.length === 1 ? '1 person today' : `${entries.length} people today`) : 'All done'));
+  const nobody = emptyToday();
+  rail.append(el('h1', {}, entries.length ? (entries.length === 1 ? '1 person today' : `${entries.length} people today`) : nobody.rail));
   rail.append(el('p', {}, fmtLongDate(dateValue)));
+  if (entries.length) rail.append(el('button', { type: 'button', class: 'btn s', onclick: () => exportExcel('today', 'pipeline-today.xlsx') }, 'Export today'));
 
   let group = '';
   for (const entry of entries) {
     if (entry.group !== group) {
       group = entry.group;
-      rail.append(el('h2', {}, group));
+      const more = group === 'First message' && S.today.first_messages.length > S.today.suggested_today;
+      rail.append(el('h2', {}, group, more && el('span', {}, `Suggested today: ${S.today.suggested_today}`)));
     }
     const lead = entry.lead;
     rail.append(el('button', {
@@ -664,14 +715,29 @@ function renderToday() {
 
   if (!entries.length) {
     det.append(el('div', { class: 'clear' },
-      el('h1', {}, 'You are done for today'),
-      el('p', {}, 'To fill tomorrow’s list, ask Claude to find more people.')
+      el('h1', {}, nobody.title),
+      el('p', {}, nobody.text),
+      nobody.link && el('button', { type: 'button', class: 'btn', onclick: () => setPage('plan') }, 'See the plan')
     ));
     return;
   }
 
   const current = shownLead();
   if (current) renderTodayDetail(det, current);
+}
+
+function emptyToday() {
+  const state = S.plan ? S.plan.state : S.plan === null && isAgency() ? 'none' : '';
+  if (state === 'draft') {
+    return { rail: 'Nobody yet', title: 'Your plan comes first', text: 'Claude looks for people after you approve the plan and its budget.', link: true };
+  }
+  if (state === 'approved') {
+    return { rail: 'Nobody yet', title: 'Claude is looking for people', text: 'They appear here when they are ready for a first email. You read it, edit it and send it yourself.', link: true };
+  }
+  if (state === 'none') {
+    return { rail: 'Nobody today', title: 'Nobody to write to', text: 'Tell Claude what you sell, to whom and where. It suggests a plan, and nothing is spent before you approve it.' };
+  }
+  return { rail: 'All done', title: 'You are done for today', text: 'To fill tomorrow’s list, ask Claude to find more people.' };
 }
 
 function renderTodayDetail(det, lead, external) {
@@ -850,35 +916,56 @@ function renderTodayDetail(det, lead, external) {
   if (requestsBox) letter.append(requestsBox);
 
   const side = el('aside', { class: 'side' });
-  const fact = el('section', { class: 'fact' }, el('h2', {}, 'Why now'));
-  const signal = lead.signal;
-  const showSignal = (item) => {
-    fact.append(el('p', {}, item.fact));
-    fact.append(el('div', {}, safeLink(item.url, item.label)));
-    const checked = item.checked_on === dateTodayForDisplay() ? 'checked today' : `checked ${fmtShortDate(item.checked_on)}`;
-    fact.append(el('small', {}, `Dated ${fmtShortDate(item.dated_on)}, ${checked}`));
+  const section = (title, ...kids) => {
+    const box = el('section', {}, el('h2', {}, title), kids);
+    side.append(box);
+    return box;
   };
-  if (signal && lead.reason_now) {
-    showSignal(signal);
-  } else {
-    fact.append(el('p', {}, 'No recent signal'));
-    if (signal) {
-      fact.append(el('h3', {}, 'Earlier signal'));
-      showSignal(signal);
-    } else {
-      fact.append(el('small', {}, 'Checked today'));
+  const signals = lead.signals || [];
+  let fact = null;
+  if (signals.length) {
+    fact = section('Why now');
+    fact.className = 'fact';
+    if (!lead.reason_now) {
+      fact.append(el('p', {}, 'No recent signal'), el('h3', {}, signals.length === 1 ? 'Earlier signal' : 'Earlier signals'));
+    }
+    for (const item of signals) {
+      const checked = item.checked_on === dateTodayForDisplay() ? 'checked today' : `checked ${fmtShortDate(item.checked_on)}`;
+      fact.append(el('div', { class: 'sig' },
+        el('p', {}, item.fact),
+        safeLink(item.url, item.label),
+        el('small', {}, `Dated ${fmtShortDate(item.dated_on)}, ${checked}`)
+      ));
     }
   }
-  side.append(fact);
-  side.append(el('section', {}, el('h2', {}, 'Why this person'), el('p', {}, lead.why_person || 'Not recorded yet.')));
-  side.append(el('section', {}, el('h2', {}, 'Our guess, not confirmed'), el('p', {}, lead.guess || 'No guess recorded yet.')));
+  if (lead.why_person) section('Why this person', el('p', {}, lead.why_person));
+  if (lead.guess) section('Our guess, not confirmed', el('p', {}, lead.guess));
 
-  const history = el('ul', { class: 'tl' });
-  for (const item of lead.history || []) {
-    const text = item.title + (item.text ? `: ${item.text}` : '');
-    history.append(el('li', {}, el('time', {}, fmtShortDate(item.at)), el('span', {}, text)));
+  const about = el('dl', { class: 'facts' });
+  const addAbout = (label, value) => {
+    if (value) about.append(el('dt', {}, label), el('dd', {}, value));
+  };
+  // The reason can already stand under "Why this person".
+  addAbout('Fit', lead.fit && fitText(lead.fit, lead.fit_reason === lead.why_person ? '' : lead.fit_reason));
+  addAbout('Industry', lead.industry);
+  addAbout('Size', lead.size);
+  addAbout('Location', [lead.city, lead.country].filter(Boolean).join(', '));
+  addAbout('Website', lead.domain && safeLink(`https://${lead.domain}`, lead.domain));
+  const route = (lead.routes || []).find(r => r.kind === 'email' && r.value === lead.email);
+  addAbout('Email', route && routeResult(route));
+  addAbout('Found on', foundOn(lead));
+  if (about.childNodes.length || lead.warning) {
+    section('About', lead.warning && el('p', { class: 'warnb' }, lead.warning), about);
   }
-  side.append(el('section', {}, el('h2', {}, 'History'), history));
+
+  if (lead.history && lead.history.length) {
+    const history = el('ul', { class: 'tl' });
+    for (const item of lead.history) {
+      const text = item.title + (item.text ? `: ${item.text}` : '');
+      history.append(el('li', {}, el('time', {}, fmtShortDate(item.at)), el('span', {}, text)));
+    }
+    section('History', history);
+  }
 
   const acts = el('div', { class: 'acts' });
   const copyBtn = el('button', { type: 'button', class: 'btn p', id: 'bc' }, 'Copy message', el('kbd', {}, 'C'));
@@ -915,8 +1002,10 @@ function renderTodayDetail(det, lead, external) {
     if (yes) det.classList.add('lit');
     else det.classList.remove('lit');
   };
-  fact.addEventListener('mouseenter', () => lit(true));
-  fact.addEventListener('mouseleave', () => lit(false));
+  if (fact) {
+    fact.addEventListener('mouseenter', () => lit(true));
+    fact.addEventListener('mouseleave', () => lit(false));
+  }
   for (const mark of $$('mark', body)) {
     mark.addEventListener('mouseenter', () => lit(true));
     mark.addEventListener('mouseleave', () => lit(false));
@@ -1073,17 +1162,262 @@ async function applyStatusChange(lead, to, detail) {
   }
 }
 
+function fmtMoment(value) {
+  const d = parseDate(value);
+  if (!d) return '';
+  const two = n => String(n).padStart(2, '0');
+  return `${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+function renderPlan() {
+  const box = $('#plan');
+  const plan = S.plan;
+  // An unchanged plan stays as it is, with the amount being typed and the focus.
+  const drawn = JSON.stringify([plan, Boolean(S.error)]);
+  if (box._drawn === drawn) return;
+  box._drawn = drawn;
+  const typed = $('#plan-budget', box);
+  const focused = box.contains(document.activeElement) ? document.activeElement.id : '';
+  clear(box);
+  if (plan === undefined) {
+    box.append(el('p', { class: 'none' }, S.error ? 'Could not load the plan.' : 'Loading…'));
+    return;
+  }
+  if (plan === null) {
+    box.append(el('div', { class: 'clear' },
+      el('h1', {}, 'No plan yet.'),
+      el('p', {}, 'Tell Claude what you sell, to whom and where.'),
+      el('p', { class: 'sub' }, 'Claude then suggests campaigns and a budget here. Nothing is spent before you approve.')
+    ));
+    return;
+  }
+  if (plan.state === 'draft') renderDraftPlan(box, plan);
+  else if (plan.state === 'approved') renderRunningPlan(box, plan);
+  else renderEndedPlan(box, plan);
+  const field = $('#plan-budget', box);
+  if (typed && field && typed.dataset.plan === field.dataset.plan) field.value = typed.value;
+  const again = focused && document.getElementById(focused);
+  if (again) again.focus();
+}
+
+function planHead(title, text) {
+  return el('div', {}, el('h1', { id: 'plan-title', tabindex: '-1' }, title), text && el('p', { class: 'sub' }, text));
+}
+
+const STEP_LABELS = { todo: 'To do', doing: 'Doing now', done: 'Done', skipped: 'Skipped' };
+
+function planSteps(plan, title) {
+  const list = el('ol', { class: 'steps' });
+  for (const step of plan.steps) {
+    list.append(el('li', { class: step.state, 'aria-current': step.state === 'doing' ? 'step' : null },
+      el('i', { 'aria-hidden': 'true' }, step.number),
+      el('div', {},
+        el('b', {}, step.title),
+        el('p', {}, step.detail),
+        step.note && el('p', { class: 'note' }, step.note)
+      ),
+      plan.state !== 'draft' && el('span', { class: 'chip' }, STEP_LABELS[step.state] || step.state)
+    ));
+  }
+  return el('section', {}, el('h2', {}, title), list);
+}
+
+function renderDraftPlan(box, plan) {
+  const campaigns = el('section', {}, el('h2', {}, plan.campaigns.length === 1 ? 'The campaign' : `The ${plan.campaigns.length} campaigns`));
+  for (const c of plan.campaigns) {
+    const facts = el('dl', { class: 'facts' });
+    for (const [label, value] of [
+      ['Companies', c.segment], ['Buyer', c.buyer], ['Countries', joinList(c.countries)], ['Why', c.evidence]
+    ]) if (value) facts.append(el('dt', {}, label), el('dd', {}, value));
+    campaigns.append(el('article', { class: 'card' }, el('h3', {}, c.title), facts));
+  }
+  const input = el('input', {
+    id: 'plan-budget',
+    'data-plan': `${plan.plan_id} ${plan.created_at}`,
+    inputmode: 'decimal',
+    autocomplete: 'off',
+    value: planUsd(plan.suggested_micro).slice(1)
+  });
+  const button = el('button', { type: 'submit', class: 'btn p', id: 'plan-approve' }, 'Approve and start');
+  const form = el('form', { class: 'card approve' },
+    el('h2', {}, 'Your decision'),
+    el('ul', {},
+      el('li', {}, 'Stops when the budget is used or no good companies are left.'),
+      el('li', {}, 'Never sends anything. Never spends more than you approve.')
+    ),
+    el('label', { for: 'plan-budget' }, 'Budget in US dollars'),
+    input,
+    button,
+    el('p', { class: 'field-note' }, 'Claude then runs all the steps on its own. You can stop it at any time.')
+  );
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    if (button.disabled) return;
+    button.disabled = true;
+    if (!await approvePlan(plan, input.value)) input.focus();
+    button.disabled = false;
+  });
+  box.append(
+    planHead('Here is what will happen', 'Claude suggests this plan. Nothing starts and nothing is spent until you approve it. To change it, tell Claude.'),
+    el('div', { class: 'two' }, el('div', {}, campaigns, planSteps(plan, 'The steps')), form)
+  );
+}
+
+async function approvePlan(plan, value) {
+  const cents = budgetCents(value);
+  if (cents === null) return false;
+  try {
+    S.plan = await api('POST', `/api/plan/${plan.plan_id}/approve`, { budget_usd: planUsd(cents * 10000).slice(1) });
+    await refreshAfterChange();
+    toast(`Approved, up to ${planUsd(cents * 10000)}.`);
+    if ($('#plan-title')) $('#plan-title').focus();
+    return true;
+  } catch (e) {
+    toast(e.message);
+    return false;
+  }
+}
+
+function planCampaigns(plan) {
+  const box = el('section', {}, el('h2', {}, 'Campaigns'));
+  for (const c of plan.campaigns) {
+    const numbers = el('div', { class: 'nums' });
+    for (const [value, label] of [
+      [c.companies, c.companies === 1 ? 'company found' : 'companies found'],
+      [c.companies_fit, 'that fit'],
+      [c.people, c.people === 1 ? 'person' : 'people'],
+      [c.ready, 'ready to email'],
+      [planUsd(c.charged_micro), 'spent'],
+      [planUsd(c.allocated_micro), 'set aside']
+    ]) numbers.append(el('div', {}, el('b', {}, value), el('span', {}, label)));
+    box.append(el('article', { class: 'card' }, el('h3', {}, c.title), numbers));
+  }
+  return box;
+}
+
+function planMoney(plan) {
+  const spent = `${planUsd(plan.charged_micro)} spent of ${planUsd(plan.limit_micro)}`;
+  return el('div', {},
+    el('p', { class: 'sum' }, spent),
+    el('progress', { max: plan.limit_micro, value: plan.charged_micro, 'aria-label': spent })
+  );
+}
+
+function planLog(plan) {
+  const list = el('ul', { class: 'log' });
+  for (const item of plan.log) {
+    list.append(el('li', {},
+      el('time', {}, fmtMoment(item.at)),
+      item.campaign && el('b', {}, item.campaign),
+      el('p', {}, item.text)
+    ));
+  }
+  return el('section', {}, el('h2', {}, 'What happened'), plan.log.length ? list : el('p', { class: 'none' }, 'Nothing yet.'));
+}
+
+function renderRunningPlan(box, plan) {
+  const step = currentStep(plan);
+  const next = step && step.state === 'todo' ? 'Next, step' : 'Step';
+  const money = planMoney(plan);
+  const parts = [`${planUsd(plan.left_micro)} left.`];
+  if (plan.reserved_micro > 0) parts.push(`${planUsd(plan.reserved_micro)} is held for lookups that are not finished.`);
+  if (plan.unallocated_micro > 0) parts.push(`${planUsd(plan.unallocated_micro)} is not set aside yet. Claude gives it to the campaign that finds the best people.`);
+  money.append(el('p', { class: 'sub' }, parts.join(' ')));
+  box.append(
+    step
+      ? planHead(`${next} ${step.number} of ${plan.steps.length}: ${step.title}`, step.detail)
+      : planHead(`All ${plan.steps.length} steps are done`, 'Claude ends the plan with a short summary.'),
+    el('section', { class: 'card money', 'aria-label': 'Budget' }, money,
+      el('div', { class: 'actions' },
+        el('button', { type: 'button', class: 'btn', id: 'plan-raise', onclick: () => openRaiseDialog(plan) }, 'Raise the budget'),
+        el('button', { type: 'button', class: 'btn warnb', id: 'plan-stop', onclick: () => confirmStopPlan(plan) }, 'Stop')
+      )),
+    el('div', { class: 'two' }, planSteps(plan, 'The steps'), planLog(plan)),
+    planCampaigns(plan)
+  );
+}
+
+function renderEndedPlan(box, plan) {
+  const ready = plan.campaigns.reduce((sum, c) => sum + c.ready, 0);
+  const next = ready
+    ? `${ready} ${ready === 1 ? 'person is' : 'people are'} ready to email. Open Today to read, edit and send.`
+    : 'Nobody is ready to email.';
+  box.append(
+    planHead(plan.state === 'finished' ? 'The plan is finished' : 'The plan was stopped', plan.ended_at && `Ended ${fmtMoment(plan.ended_at)}`),
+    el('section', { class: 'card money', 'aria-label': 'Result' },
+      el('div', {},
+        plan.summary && el('p', { class: 'summary' }, plan.summary),
+        el('p', {}, el('b', {}, next), ' To find more people, ask Claude for a new plan.')
+      ),
+      el('div', { class: 'actions' }, el('button', { type: 'button', class: 'btn p', onclick: () => setPage('today') }, 'Go to Today'))
+    ),
+    plan.limit_micro ? el('section', { class: 'card' }, planMoney(plan)) : el('p', {}, 'It was never approved, so nothing was spent.'),
+    planCampaigns(plan),
+    planLog(plan)
+  );
+}
+
+function openRaiseDialog(plan) {
+  openFormDialog({
+    title: 'Raise the budget',
+    submitLabel: 'Approve the new total',
+    closeLabel: 'Cancel',
+    returnFocus: () => $('#plan-raise') || $('#plan-title'),
+    build: ({ body }) => {
+      body.append(
+        el('p', {}, `You approved ${planUsd(plan.limit_micro)}. ${planUsd(plan.charged_micro)} is spent.`),
+        el('label', { for: 'plan-total' }, 'New total in US dollars'),
+        el('input', { id: 'plan-total', inputmode: 'decimal', autocomplete: 'off', value: planUsd(plan.limit_micro).slice(1) }),
+        el('p', { class: 'field-note' }, 'This is the whole budget of the plan, not an extra amount.')
+      );
+    },
+    onSubmit: async () => {
+      const input = $('#plan-total');
+      const cents = parseDollarToMinor(input.value);
+      if (cents !== null && cents * 10000 <= plan.limit_micro) {
+        toast(`Enter more than ${planUsd(plan.limit_micro)}.`);
+        input.focus();
+        return false;
+      }
+      return approvePlan(plan, input.value);
+    }
+  });
+}
+
+function confirmStopPlan(plan) {
+  openConfirmDialog({
+    title: 'Stop the plan?',
+    message: 'Claude stops working on it, its campaigns stop, and nothing more is spent. The people found so far stay. This cannot be undone.',
+    confirmLabel: 'Yes, stop the plan',
+    returnFocus: () => $('#plan-stop') || $('#plan-title'),
+    onConfirm: async () => {
+      try {
+        S.plan = await api('POST', `/api/plan/${plan.plan_id}/stop`);
+        await refreshAfterChange();
+        toast('The plan is stopped.');
+      } catch (e) {
+        toast(e.message);
+      }
+    }
+  });
+}
+
+function openPlanCampaign(id) {
+  if (!S.plan || !['draft', 'approved'].includes(S.plan.state)) return null;
+  return S.plan.campaigns.find(c => c.campaign_id === id) || null;
+}
+
 function renderBets() {
   const container = $('#bets-list');
   clear(container);
   const opps = $('#opps');
   clear(opps);
   if (!S.bets) {
-    container.append(el('p', { class: 'none' }, S.error ? 'Could not load bets.' : 'Loading…'));
+    container.append(el('p', { class: 'none' }, S.error ? 'Could not load campaigns.' : 'Loading…'));
     return;
   }
   const bets = S.bets.bets || [];
-  if (!bets.length) container.append(el('p', { class: 'none' }, 'No bets yet. Start one from a suggestion or ask Claude to find a market.'));
+  if (!bets.length) container.append(el('p', { class: 'none' }, 'No campaigns yet. Tell Claude what you sell, to whom and where.'));
   for (const bet of bets) container.append(betArticle(bet));
   renderOpportunities(S.bets.opportunities || []);
 }
@@ -1102,13 +1436,18 @@ function budgetUsdString(bet) {
 
 function betArticle(bet) {
   const article = el('article', { class: 'bet' });
+  const share = openPlanCampaign(bet.campaign_id);
   const left = el('div');
   left.append(el('h2', {}, bet.title));
   const countries = joinList(bet.countries || []);
   const description = `${bet.buyer || ''}${countries ? ` in ${countries}` : ''}.${bet.offer ? ` Offer: ${bet.offer}.` : ''}`.trim();
   left.append(el('p', { class: 'm' }, description));
   if (bet.evidence && bet.state !== 'suggested') left.append(el('p', { class: 'm reason' }, `Why: ${bet.evidence}`));
-  if (bet.budget) {
+  if (share) {
+    left.append(el('p', { class: 'm budget' }, S.plan.state === 'draft'
+      ? 'Part of the plan that waits for your approval.'
+      : `Its share of the plan: ${planUsd(share.allocated_micro)}. Spent ${planUsd(share.charged_micro)}, left ${planUsd(share.left_micro)}.`));
+  } else if (bet.budget) {
     left.append(el('p', { class: 'm budget' },
       `Approved ${formatUsd(bet.budget.approved_micro)}, spent ${formatUsd(bet.budget.charged_micro)}, ` +
       `reserved ${formatUsd(bet.budget.reserved_micro)}, left ${formatUsd(bet.budget.left_micro)}.`
@@ -1116,10 +1455,11 @@ function betArticle(bet) {
   }
   const actions = el('div', { class: 'actions' });
   if (bet.state === 'running') {
-    actions.append(el('button', { type: 'button', class: 'btn s', onclick: () => stopBet(bet) }, 'Stop this bet'));
-  } else if (bet.state === 'stopped') {
-    actions.append(el('button', { type: 'button', class: 'btn s', onclick: () => startBet(bet) }, 'Start this bet'));
+    actions.append(el('button', { type: 'button', class: 'btn s', onclick: () => stopBet(bet) }, 'Stop this campaign'));
+  } else if (bet.state === 'stopped' && !share) {
+    actions.append(el('button', { type: 'button', class: 'btn s', onclick: () => startBet(bet) }, 'Start this campaign'));
   }
+  if (share) actions.append(el('button', { type: 'button', class: 'btn s', onclick: () => setPage('plan') }, 'See the plan'));
   if (actions.childNodes.length) left.append(actions);
 
   const middle = el('div');
@@ -1138,9 +1478,11 @@ function betArticle(bet) {
   if (bet.state === 'suggested') {
     right.append(el('h3', {}, 'Why Claude suggested it'));
     right.append(el('p', {}, bet.evidence || 'No reason recorded yet.'));
-    right.append(el('div', { class: 'actions' },
-      el('button', { type: 'button', class: 'btn p', onclick: () => startBet(bet) }, 'Start this bet')
-    ));
+    if (!share) {
+      right.append(el('div', { class: 'actions' },
+        el('button', { type: 'button', class: 'btn p', onclick: () => startBet(bet) }, 'Start this campaign')
+      ));
+    }
   } else {
     right.append(el('h3', {}, 'What people said'));
     if (bet.said && bet.said.length) {
@@ -1163,7 +1505,7 @@ function renderOpportunities(opportunities) {
     box.append(el('p', {}, 'No opportunities saved yet.'));
     return;
   }
-  box.append(el('p', {}, 'Found but not in a bet yet.'));
+  box.append(el('p', {}, 'Found but not in a campaign yet.'));
   const list = el('ul', { class: 'opps' });
   for (const item of opportunities) {
     list.append(el('li', {}, safeLink(item.url, item.text), el('small', {}, fmtShortDate(item.dated_on))));
@@ -1174,7 +1516,7 @@ function renderOpportunities(opportunities) {
 function startBet(bet) {
   const amount = budgetUsdString(bet) || '';
   openFormDialog({
-    title: 'Approve a budget for this bet',
+    title: 'Approve a budget for this campaign',
     submitLabel: 'Approve and start',
     closeLabel: 'Cancel',
     build: ({ body }) => {
@@ -1192,24 +1534,16 @@ function startBet(bet) {
     },
     onSubmit: async () => {
       const input = $('#fd #sb-amount');
-      const value = input ? input.value.trim() : '';
-      const cents = parseDollarToMinor(value);
-      if (cents === null || cents <= 0) {
-        toast(cents === null ? 'Enter a budget in US dollars, like 3 or 3.00.' : 'The budget must be more than 0.');
-        if (input) input.focus();
-        return false;
-      }
-      return performStartBet(bet, value);
+      const started = await performStartBet(bet, input.value.trim());
+      if (!started) input.focus();
+      return started;
     }
   });
 }
 
 async function performStartBet(bet, amount) {
-  const cents = parseDollarToMinor(amount);
-  if (cents === null || cents <= 0) {
-    toast(cents === null ? 'Enter a budget in US dollars, like 3 or 3.00.' : 'The budget must be more than 0.');
-    return false;
-  }
+  const cents = budgetCents(amount);
+  if (cents === null) return false;
   try {
     await api('POST', `/api/bets/${bet.campaign_id}/start`, { budget_usd: amount });
     await refreshAfterChange();
@@ -1255,10 +1589,10 @@ function renderContacts() {
     const companyCell = el('td', {}, c.company, el('small', {}, [c.city, c.country].filter(Boolean).join(', ')));
     const industryCell = el('td', {}, c.industry, el('small', {}, c.size));
     const betsList = c.bets || [];
-    const foundFor = el('td', {}, betsList.length ? betsList[0] : 'Not in a bet yet');
+    const foundFor = el('td', {}, betsList.length ? betsList[0] : 'Not in a campaign yet');
     if (betsList.length > 1) {
       const earlier = betsList.length - 1;
-      foundFor.append(el('small', {}, `and ${earlier} earlier ${earlier === 1 ? 'bet' : 'bets'}`));
+      foundFor.append(el('small', {}, `and ${earlier} earlier ${earlier === 1 ? 'campaign' : 'campaigns'}`));
     }
     const last = el('td', {}, c.last_contact ? fmtShortDate(c.last_contact) : 'Never');
     const chipClass = 'chip' + (c.state === 'replied' ? ' y' : c.state === 'do_not_contact' ? ' n' : c.state === 'not_ready' ? ' w' : '');
@@ -1303,12 +1637,21 @@ async function openContact(id) {
   if ($('#toast').classList.contains('on')) showToastOnTop();
 }
 
+function routeResult(route) {
+  const date = route.checked_on ? ` ${fmtShortDate(route.checked_on)}` : '';
+  return `${RESULT_LABELS[route.result] || route.result}${date}`;
+}
+
+function foundOn(c) {
+  const date = c.found_on ? fmtShortDate(c.found_on) : '';
+  if (!c.source_label) return date || null;
+  return el('div', {}, safeLink(c.source_url, c.source_label), date && `, ${date}`);
+}
+
 function routeLine(route) {
   const box = el('div', { class: 'route-line' });
   box.append(el('div', {}, route.value));
-  const result = route.result === 'unchecked' ? 'Not checked' : (RESULT_LABELS[route.result] || route.result);
-  const date = route.checked_on ? ` ${fmtShortDate(route.checked_on)}` : '';
-  box.append(el('small', {}, `${result}${date}`));
+  box.append(el('small', {}, routeResult(route)));
   if (route.consent_source) {
     box.append(el('small', {}, `Consent: ${route.consent_source}${route.consent_on ? ` on ${fmtShortDate(route.consent_on)}` : ''}`));
   }
@@ -1346,7 +1689,7 @@ function renderContactPanel(c) {
       id: 'd1',
       onclick: () => openMessageForContact(c, hasMessage)
     }, hasMessage ? 'Open the message' : 'Ask Claude to write a message'));
-    actions.append(el('button', { type: 'button', class: 'btn', id: 'd2', onclick: () => contactUseInBet(c) }, 'Use in another bet'));
+    actions.append(el('button', { type: 'button', class: 'btn', id: 'd2', onclick: () => contactUseInBet(c) }, 'Use in another campaign'));
     actions.append(el('button', { type: 'button', class: 'btn', id: 'd3', onclick: () => openContactReplyDialog(c) }, 'Log a reply or call'));
     actions.append(el('button', { type: 'button', class: 'btn', id: 'd4', onclick: () => contactSnooze(c) }, 'Snooze'));
     actions.append(el('button', {
@@ -1384,24 +1727,11 @@ function renderContactPanel(c) {
     for (const route of otherRoutes) box.append(routeLine(route));
     addFact('Other routes', box);
   }
-  const found = el('div');
-  if (c.source_label) {
-    if (typeof c.source_url === 'string' && c.source_url.startsWith('https://')) {
-      found.append(safeLink(c.source_url, c.source_label));
-    } else {
-      found.append(el('span', {}, c.source_label));
-    }
-    if (c.found_on) found.append(document.createTextNode(`, ${fmtShortDate(c.found_on)}`));
-  } else if (c.found_on) {
-    found.append(fmtShortDate(c.found_on));
-  } else {
-    found.append('Not recorded');
-  }
-  addFact('Found on', found);
+  addFact('Found on', foundOn(c) || 'Not recorded');
   wrap.append(dl);
 
   if (c.leads && c.leads.length) {
-    wrap.append(el('h3', {}, 'Bets'));
+    wrap.append(el('h3', {}, 'Campaigns'));
     const list = el('ul', { class: 'st2' });
     for (const lead of c.leads) {
       list.append(el('li', {}, el('div', {},
@@ -1512,7 +1842,7 @@ function openContactReplyDialog(c) {
     onBounce: () => handleBounce(c),
     onSave: async detail => {
       if (!lead) {
-        toast('Add them to a bet first.');
+        toast('Add them to a campaign first.');
         return false;
       }
       const to = detail && detail.type === 'meeting' ? 'meeting' : 'replied';
@@ -1524,7 +1854,7 @@ function openContactReplyDialog(c) {
 function contactSnooze(c) {
   const lead = contactLead(c);
   if (!lead) {
-    toast('Add them to a bet before snoozing.');
+    toast('Add them to a campaign before snoozing.');
     return;
   }
   const multiple = (c.leads || []).length > 1;
@@ -1581,16 +1911,16 @@ async function contactUseInBet(c) {
   }
   const available = (data.bets || []).filter(b => !(c.bets || []).includes(b.title));
   if (!available.length) {
-    toast(`Every bet already includes ${c.name}.`);
+    toast(`Every campaign already includes ${c.name}.`);
     return;
   }
   openFormDialog({
-    title: `Use ${c.name} in a bet`,
-    submitLabel: 'Add to bet',
+    title: `Use ${c.name} in a campaign`,
+    submitLabel: 'Add to campaign',
     build: ({ body }) => {
       const select = el('select', { id: 'ub-bet', name: 'campaign_id' },
         available.map(b => el('option', { value: String(b.campaign_id) }, b.title)));
-      body.append(el('label', { for: 'ub-bet' }, 'Bet'), select);
+      body.append(el('label', { for: 'ub-bet' }, 'Campaign'), select);
     },
     onSubmit: async () => {
       const fd = $('#fd');
@@ -1932,6 +2262,7 @@ function openConfirmDialog(options) {
     submitLabel: options.confirmLabel,
     closeLabel: 'Cancel',
     initialFocus: 'close',
+    returnFocus: options.returnFocus,
     build: ({ body }) => {
       body.append(el('p', {}, options.message));
     },
@@ -2128,7 +2459,7 @@ function openClosedDialog(lead, onCancel, returnFocus) {
   });
 }
 
-const loadSeq = { today: 0, pipe: 0, bets: 0, people: 0, contact: 0 };
+const loadSeq = { today: 0, plan: 0, pipe: 0, bets: 0, people: 0, contact: 0 };
 
 function invalidateLoad(page) {
   loadSeq[page] = (loadSeq[page] || 0) + 1;
@@ -2138,12 +2469,32 @@ function invalidateAllLoads() {
   for (const key of Object.keys(loadSeq)) loadSeq[key] += 1;
 }
 
+function isAgency() {
+  return Boolean(S.state && S.state.profile && S.state.profile.kind === 'agency');
+}
+
+async function loadPlan() {
+  const seq = (loadSeq.plan += 1);
+  const plan = isAgency() ? await api('GET', '/api/plan') : null;
+  if (loadSeq.plan === seq) S.plan = plan;
+}
+
+// The plan comes with every page, for the notice. A plan that cannot be read does not hold back the page.
+async function loadPage(page, keep, background) {
+  let failed = null;
+  await loadPlan().catch(e => { failed = e; });
+  const fresh = await fetchPageData(page, keep, background);
+  if (failed) throw failed;
+  return fresh;
+}
+
 // `keep` leaves the person on screen in place when they are not in the new list, so S never marks someone else.
-async function fetchPageData(page, keep) {
+// `background` drops the answer when someone started typing while it was on its way.
+async function fetchPageData(page, keep, background) {
   const seq = (loadSeq[page] = (loadSeq[page] || 0) + 1);
   const isCurrent = () => loadSeq[page] === seq;
   const apply = data => {
-    if (!isCurrent()) return false;
+    if (!isCurrent() || (background && isEditing())) return false;
     if (page === 'today') S.today = data;
     else if (page === 'pipe') S.board = data;
     else if (page === 'bets') S.bets = data;
@@ -2211,6 +2562,7 @@ function renderCurrentPage() {
     else btn.removeAttribute('aria-current');
   }
   if (S.page === 'today') renderToday();
+  else if (S.page === 'plan') renderPlan();
   else if (S.page === 'pipe') renderBoard();
   else if (S.page === 'bets') renderBets();
   else if (S.page === 'people') renderContacts();
@@ -2225,7 +2577,7 @@ async function refreshAfterChange() {
     // Keep the last known header state.
   }
   try {
-    const fresh = await fetchPageData(S.page, Boolean(S.externalLead));
+    const fresh = await loadPage(S.page, Boolean(S.externalLead));
     if (fresh) S.error = null;
   } catch (e) {
     S.error = e.message;
@@ -2246,7 +2598,7 @@ async function setPage(page) {
   S.page = page;
   renderCurrentPage();
   try {
-    const fresh = await fetchPageData(page);
+    const fresh = await loadPage(page);
     if (fresh) S.error = null;
   } catch (e) {
     S.error = e.message;
@@ -2266,9 +2618,11 @@ async function reloadContacts() {
   renderContacts();
 }
 
-async function exportExcel() {
+async function exportExcel(only, name) {
   try {
-    const res = await fetch('/api/export.xlsx', { credentials: 'omit', headers: authHeaders() });
+    const body = $('#today .det .body');
+    if (body && body._saving) await body._saving;
+    const res = await fetch(`/api/export.xlsx${only ? `?only=${only}` : ''}`, { credentials: 'omit', headers: authHeaders() });
     noteSignedOut(res);
     if (!res.ok) {
       let message = `Export failed (${res.status})`;
@@ -2282,7 +2636,7 @@ async function exportExcel() {
     }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
-    const link = el('a', { href: url, download: 'pipeline-export.xlsx' });
+    const link = el('a', { href: url, download: name });
     document.body.append(link);
     link.click();
     link.remove();
@@ -2324,6 +2678,7 @@ async function switchProfile(id) {
   S.today = null;
   S.board = null;
   S.bets = null;
+  S.plan = undefined;
   S.contacts = null;
   S.contact = null;
   S.error = null;
@@ -2331,8 +2686,8 @@ async function switchProfile(id) {
     S.state = await api('GET', '/api/state');
     processRequestResults(S.state && S.state.requests);
     const kind = S.state.profile ? S.state.profile.kind : 'agency';
-    if ((S.page === 'bets' || S.page === 'people') && kind !== 'agency') S.page = 'today';
-    const fresh = await fetchPageData(S.page);
+    if (['plan', 'bets', 'people'].includes(S.page) && kind !== 'agency') S.page = 'today';
+    const fresh = await loadPage(S.page);
     if (fresh) S.error = null;
     renderNotice();
     renderCurrentPage();
@@ -2344,6 +2699,7 @@ async function switchProfile(id) {
 }
 
 function isEditing() {
+  if (S.pressing) return true;
   const active = document.activeElement;
   if (active && (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName))) return true;
   const fd = $('#fd');
@@ -2361,10 +2717,16 @@ async function reloadFromState(state) {
   pendingReload = false;
   pendingState = null;
   try {
-    const fresh = await fetchPageData(S.page, true);
+    const fresh = await loadPage(S.page, true, true);
     if (fresh) S.error = null;
   } catch (e) {
     S.error = e.message;
+  }
+  if (isEditing()) {
+    pendingReload = true;
+    pendingState = state;
+    renderHeader();
+    return;
   }
   renderNotice();
   renderCurrentPage();
@@ -2453,7 +2815,7 @@ async function loadAll() {
       return;
     }
     processRequestResults(S.state.requests);
-    const fresh = await fetchPageData(S.page);
+    const fresh = await loadPage(S.page);
     S.loading = false;
     if (fresh) S.error = null;
     renderNotice();
@@ -2511,7 +2873,8 @@ function init() {
     btn.addEventListener('click', () => setPage(btn.dataset.v));
   }
   $('#prof').addEventListener('change', e => switchProfile(Number(e.target.value)));
-  $('#export').addEventListener('click', exportExcel);
+  $('#export').addEventListener('click', () => exportExcel('', 'pipeline-export.xlsx'));
+  $('#export-pipe').addEventListener('click', () => exportExcel('pipeline', 'pipeline-board.xlsx'));
 
   const search = $('#cs');
   let searchTimer = null;
@@ -2552,6 +2915,14 @@ function init() {
     if (e.target === dr) dr.close();
   });
 
+  // A reload between press and release would replace the button, and the click would be lost.
+  document.addEventListener('pointerdown', () => { S.pressing = true; }, true);
+  for (const name of ['pointerup', 'pointercancel']) {
+    document.addEventListener(name, () => {
+      S.pressing = false;
+      schedulePendingReloadCheck();
+    }, true);
+  }
   document.addEventListener('focusout', () => schedulePendingReloadCheck());
   window.addEventListener('keydown', onKeyDown);
   loadAll();
