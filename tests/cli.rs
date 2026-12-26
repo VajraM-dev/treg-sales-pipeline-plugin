@@ -13,6 +13,9 @@ fn run(home: &Path, args: &[&str]) -> std::process::Output {
     command
         .args(args)
         .env("PIPELINE_HOME", home)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("LOCALAPPDATA", home)
         .write_stdin("")
         .output()
         .unwrap()
@@ -98,6 +101,71 @@ fn every_help_page_has_an_example() {
             "{page:?} has no usage:\n{stdout}"
         );
     }
+}
+
+#[test]
+fn profile_update_keeps_the_fields_without_an_option() {
+    let home = tempdir().unwrap();
+    let output = run(
+        home.path(),
+        &[
+            "--json",
+            "profile",
+            "create",
+            "--name",
+            "Studio North",
+            "--kind",
+            "agency",
+            "--sender-name",
+            "Sam Rao",
+            "--signature",
+            "Sam",
+            "--postal-address",
+            "1 Old Road",
+            "--weekly-target",
+            "30",
+            "--calendar-url",
+            "https://sample.example/calendar",
+        ],
+    );
+    assert_eq!(
+        code(&output),
+        0,
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let id = serde_json::from_slice::<Value>(&output.stdout).unwrap()["data"]["id"]
+        .as_i64()
+        .unwrap()
+        .to_string();
+    let output = run(
+        home.path(),
+        &[
+            "--json",
+            "profile",
+            "update",
+            &id,
+            "--postal-address",
+            "2 New Road",
+        ],
+    );
+    assert_eq!(
+        code(&output),
+        0,
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["data"]["name"], "Studio North");
+    assert_eq!(value["data"]["kind"], "agency");
+    assert_eq!(value["data"]["sender_name"], "Sam Rao");
+    assert_eq!(value["data"]["signature"], "Sam");
+    assert_eq!(value["data"]["postal_address"], "2 New Road");
+    assert_eq!(value["data"]["weekly_target"], 30);
+    assert_eq!(
+        value["data"]["calendar_url"],
+        "https://sample.example/calendar"
+    );
 }
 
 #[test]
@@ -214,6 +282,8 @@ fn uninstall_deletes_only_program_files_and_keeps_user_files() {
     let home = tempdir().unwrap();
     let user_file = home.path().join("notes.txt");
     std::fs::write(&user_file, "keep me").unwrap();
+    let other_file = home.path().join("running.json");
+    std::fs::write(&other_file, "not a program file").unwrap();
     let program_files = [
         "pipeline.db",
         "pipeline.db-wal",
@@ -221,7 +291,6 @@ fn uninstall_deletes_only_program_files_and_keeps_user_files() {
         "pipeline.db.backup-1",
         "pipeline-export-1-2026-12-26.xlsx",
         "server.json",
-        "running.json",
     ];
     for name in program_files {
         std::fs::write(home.path().join(name), "saved").unwrap();
@@ -246,6 +315,10 @@ fn uninstall_deletes_only_program_files_and_keeps_user_files() {
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["data"]["data_removed"], true);
     assert_eq!(std::fs::read_to_string(&user_file).unwrap(), "keep me");
+    assert_eq!(
+        std::fs::read_to_string(&other_file).unwrap(),
+        "not a program file"
+    );
     for name in program_files {
         assert!(!home.path().join(name).exists(), "{name} survived");
     }

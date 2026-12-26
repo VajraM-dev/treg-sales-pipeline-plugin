@@ -18,7 +18,7 @@ use super::output::{Output, table};
 use crate::error::{Error, Kind, Result};
 use crate::model::{
     BudgetView, CampaignState, ContactFilter, Detail, Fit, MessageView, NewBet, NewContact,
-    NewProfile, NewRequest, NewRoute, ProfileKind, ReplyKind, RequestAction, RequestView,
+    NewProfile, NewRequest, NewRoute, Profile, ProfileKind, ReplyKind, RequestAction, RequestView,
     RouteKind, Status,
 };
 use crate::store::{self, Store};
@@ -265,6 +265,25 @@ impl NewProfileArgs {
             postal_address: self.postal_address.unwrap_or_default(),
             weekly_target: self.weekly_target,
             calendar_url: self.calendar_url,
+        })
+    }
+
+    fn into_update(self, existing: &Profile) -> Result<NewProfile> {
+        if let Some(path) = self.file {
+            return read_json(&path);
+        }
+        Ok(NewProfile {
+            name: self.name.unwrap_or_else(|| existing.name.clone()),
+            kind: self.kind.unwrap_or(existing.kind),
+            sender_name: self
+                .sender_name
+                .unwrap_or_else(|| existing.sender_name.clone()),
+            signature: self.signature.unwrap_or_else(|| existing.signature.clone()),
+            postal_address: self
+                .postal_address
+                .unwrap_or_else(|| existing.postal_address.clone()),
+            weekly_target: self.weekly_target.or(Some(existing.weekly_target)),
+            calendar_url: self.calendar_url.or_else(|| existing.calendar_url.clone()),
         })
     }
 }
@@ -618,7 +637,8 @@ pub enum ResearchCommand {
         recipe: String,
         #[arg(long)]
         bet: String,
-        #[arg(long, default_value_t = 1)]
+        /// The most companies or people to look up in one run.
+        #[arg(long, default_value_t = 10)]
         rows: u32,
     },
     #[command(
@@ -629,7 +649,8 @@ pub enum ResearchCommand {
         recipe: String,
         #[arg(long)]
         bet: String,
-        #[arg(long, default_value_t = 1)]
+        /// The most companies or people to look up in one run.
+        #[arg(long, default_value_t = 10)]
         rows: u32,
     },
 }
@@ -1117,15 +1138,18 @@ fn cmd_profile(command: ProfileCommand) -> Result<Answer> {
             Answer::new(view, &["pipeline status"], text)
         }
         ProfileCommand::Update { id, new } => {
-            let new = new.into_new()?;
             let mut s = open_store()?;
-            let _ = (&mut s, id, &new);
-            // JOIN: service::update_profile(&mut s, id, new)
-            Err(Error::new(
-                Kind::Failure,
-                "not_found",
-                "Updating a profile is not available yet.",
-            ))
+            let existing = store::profiles::profile(s.read(), id)?.ok_or_else(|| {
+                Error::new(
+                    Kind::Failure,
+                    "not_found",
+                    "The profile could not be found.",
+                )
+            })?;
+            let new = new.into_update(&existing)?;
+            let view = service::update_profile(&mut s, id, new)?;
+            let text = format!("Updated {} ({}).", view.name, view.id);
+            Answer::new(view, &["pipeline profile show ID"], text)
         }
         ProfileCommand::Switch { id } => {
             let mut s = open_store()?;
@@ -1885,29 +1909,21 @@ fn cmd_doctor() -> Result<Answer> {
         },
     });
 
-    if web::running()?.is_some() {
-        checks.push(Check {
+    match std::net::TcpListener::bind(("127.0.0.1", 4777)) {
+        Ok(_) => checks.push(Check {
             name: "port",
             ok: true,
-            detail: "Sales Pipeline's own dashboard is running.".into(),
+            detail: "Port 4777 is free.".into(),
             fix: String::new(),
-        });
-    } else {
-        match std::net::TcpListener::bind(("127.0.0.1", 4777)) {
-            Ok(_) => checks.push(Check {
-                name: "port",
-                ok: true,
-                detail: "Port 4777 is free.".into(),
-                fix: String::new(),
-            }),
-            Err(error) => checks.push(Check {
-                name: "port",
-                ok: false,
-                detail: format!("Port 4777 is in use: {error}"),
-                fix: "Close the program using port 4777, or let pipeline open choose the next free port."
+        }),
+        Err(error) => checks.push(Check {
+            name: "port",
+            ok: false,
+            detail: format!("Port 4777 is in use: {error}"),
+            fix:
+                "Close the program using port 4777, or let pipeline open choose the next free port."
                     .into(),
-            }),
-        }
+        }),
     }
 
     let treg = find_treg().and_then(|client| client.check());
@@ -2053,38 +2069,11 @@ fn remove_program(path: &Path) -> Result<bool> {
 }
 
 fn is_program_data_file(name: &str) -> bool {
-    matches!(name, "pipeline.db" | "pipeline.db-wal" | "pipeline.db-shm")
-        || name.starts_with("pipeline.db.backup-")
+    matches!(
+        name,
+        "pipeline.db" | "pipeline.db-wal" | "pipeline.db-shm" | "server.json"
+    ) || name.starts_with("pipeline.db.backup-")
         || (name.starts_with("pipeline-export-") && name.ends_with(".xlsx"))
-        || matches!(name, |"server"| "server.json"
-            | "server.txt"
-            | "server.pid"
-            | "server.port"
-            | "server.token"
-            | "server.url"
-            | ".server"
-            | ".server.json"
-            | "running"
-            | "running.json"
-            | "running.txt"
-            | ".running"
-            | "running-server.json"
-            | "running-server.txt"
-            | "pipeline-server"
-            | "pipeline-server.json"
-            | "pipeline-server.txt"
-            | ".pipeline-server"
-            | ".pipeline-server.json"
-            | "web-server"
-            | "web-server.json"
-            | "web-server.txt"
-            | "web.json"
-            | "pipeline-web.json"
-            | "dashboard.json"
-            | "address"
-            | "address.json"
-            | "address.txt"
-            | "session.json")
 }
 
 fn cmd_uninstall(delete_data: bool, yes: bool) -> Result<Answer> {
