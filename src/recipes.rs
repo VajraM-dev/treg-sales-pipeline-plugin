@@ -29,7 +29,21 @@ pub fn estimate(t: &dyn Treg, recipe: &str, bet: &Campaign, rows: u32) -> Result
     todo!()
 }
 
+/// Uses the recipes built into the program.
 pub fn run(
+    s: &mut Store,
+    t: &dyn Treg,
+    recipe: &str,
+    campaign_id: i64,
+    rows: u32,
+    today: Date,
+) -> Result<RunReport> {
+    todo!()
+}
+
+/// The same as `run`, with the text of a recipe file, so tests do not depend on the built-in one.
+pub fn run_from(
+    recipes: &str,
     s: &mut Store,
     t: &dyn Treg,
     recipe: &str,

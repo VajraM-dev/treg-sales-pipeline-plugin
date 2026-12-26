@@ -243,6 +243,7 @@ pub fn request_finish(s, id, ok: bool, result: &str) -> Result<()>;
 // recipes, import, export, web
 pub fn recipes::estimate(t: &dyn Treg, recipe: &str, bet: &Campaign, rows: u32) -> Result<Estimate>;
 pub fn recipes::run(s: &mut Store, t: &dyn Treg, recipe: &str, campaign_id: i64, rows: u32, today: Date) -> Result<RunReport>;
+pub fn recipes::run_from(recipes: &str, s: &mut Store, t: &dyn Treg, recipe: &str, campaign_id: i64, rows: u32, today: Date) -> Result<RunReport>; // `run` calls this with the built-in file
 pub struct Estimate { pub likely_micro: i64, pub max_micro: i64, pub calls: u32 }
 pub struct RunReport { pub saved: u32, pub empty: u32, pub skipped: u32, pub held: u32, pub unmapped: u32, pub charged_micro: i64 }
 pub fn import::plan(from: &Path) -> Result<ImportPlan>;                       // reads only
@@ -321,6 +322,12 @@ The page polls `/api/state` every 2 seconds and reloads its data when `revision`
 ```
 
 Field names above are examples. Task 12 records the real ones from the Treg catalog. `save` is one of `company`, `signal`, `person`, `email` or `email_check`.
+
+- `for_each` is `bet`, `company` or `person`. `person` means the people with a lead in this bet, except those whose fit is `no`. A step that saves `email` leaves out people who already have one. A step that saves `email_check` leaves out people with no unchecked address.
+- Body values may use `{bet.*}`, `{company.name}`, `{company.domain}`, `{person.name}` and `{person.email}`. A row with an empty value is skipped.
+- Paths are JSON pointers into `Reply.result`, which is the `result` object that `treg` prints. Without `list`, `map` reads that object itself.
+- For `email`, `map` has `email`. For `email_check`, `map` has `result`. An empty list or a null value there means the lookup is `empty`.
+- The cap for a call is `Price.max_micro`. A lookup whose charge is not known, for any reason, is `held`, so its cap stays reserved.
 
 ---
 
