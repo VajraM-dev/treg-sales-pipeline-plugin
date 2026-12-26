@@ -259,9 +259,10 @@ pub struct RunReport { pub saved: u32, pub empty: u32, pub skipped: u32, pub hel
 pub fn import::plan(from: &Path) -> Result<ImportPlan>;                       // reads only
 pub fn import::apply(s: &mut Store, plan: &ImportPlan) -> Result<ImportReport>;
 pub fn export::workbook(s: &Store, profile: i64) -> Result<Vec<u8>>;
+pub fn web::AppState::new(store: Arc<Mutex<Store>>, token: String, port: u16) -> AppState;
 pub fn web::router(state: AppState) -> axum::Router;                          // tests call this directly
 pub async fn web::serve(state: AppState, port: Option<u16>) -> Result<()>;   // also opens the browser
-pub fn web::running() -> Result<Option<String>>;                            // address of a running server
+pub fn web::running() -> Result<Option<String>>;                            // new start address of a running server
 pub fn web::auth::new_token() -> Result<String>;
 pub fn demo::load(s: &mut Store, today: Date) -> Result<()>;                // sets meta.demo to 1
 
@@ -311,10 +312,12 @@ Exit codes: 0 success, 1 failure, 2 incorrect use, 3 a person must decide.
 
 ### Local server
 
-The server binds `127.0.0.1`, port 4777 or the next free one. `GET /?t=<token>` checks the token, sets an `HttpOnly; SameSite=Strict` cookie and redirects to `/`. Every other route needs the cookie and a matching Host. Every POST and DELETE also needs a matching Origin and the header `X-Pipeline: 1`. Bodies are limited to 64 KB. Responses use the output shape above.
+The server binds `127.0.0.1`, port 4777 or the next free one. There is no cookie, because browsers send cookies to every port on 127.0.0.1. The start address is `http://127.0.0.1:PORT/#c=CODE`. The code is 32 random bytes in hex and works once, for 2 minutes. The page removes it from the address, exchanges it for the token, keeps the token in `sessionStorage` and sends it as `X-Pipeline-Token`. Every route needs a matching Host. Every `/api` route except `/api/session` also needs the token. Every POST and DELETE also needs a matching Origin and the header `X-Pipeline: 1`. `/` and its static files hold no data. Release builds do not serve the fixtures. Without a valid token the page says "Open the dashboard with: pipeline open". Bodies are limited to 64 KB. Responses use the output shape above.
 
 | Method and path | Body | Calls |
 |---|---|---|
+| POST `/api/session` | `{"code"}` | the token, for a new code; 401 for a wrong, used or old one |
+| POST `/api/launch` | | a new code, for a second `pipeline open` |
 | GET `/api/state` | | revision, profiles, week counts, agent state |
 | GET `/api/today`, `/api/board`, `/api/bets` | | matching service |
 | GET `/api/contacts?q=&filter=&page=`, `/api/contacts/{id}` | | `contacts`, `contact` |
@@ -472,7 +475,7 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 | import | Paid valid email for one matching person | attached and verified |
 | import | Paid email that fits two people | listed as unresolved, attached to neither |
 | import | Person with and without a source link | host name as the source label, or empty |
-| web | Missing cookie, wrong Host, wrong Origin, missing header | 401, 403, 403, 403 |
+| web | Missing token or only a cookie, wrong Host, wrong Origin, missing header | 401, 403, 403, 403 |
 | web | Person named `<img src=x onerror=alert(1)>` | returned as JSON text; page test in Task 23 |
 | web | Request with an unknown action or 301 characters | 400 |
 | web | Request tries to approve a budget or mark sent | no such action |
@@ -658,7 +661,7 @@ The old layout is `<home>/registry.db` and `<home>/<profile>/<campaign>/{config.
 
 - [ ] Implement the server contract. Embed the `web/` files. The token is 32 random bytes per run, compared in constant time, and never printed or logged.
 - [ ] Security policy: `default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. Also send `nosniff`, `no-store` and `Referrer-Policy: no-referrer`.
-- [ ] `pipeline open` reuses a running server through a private file holding its port and token, readable only by the user. A stale file is replaced.
+- [ ] `pipeline open` reuses a running server through a private file holding its port and token, readable only by the user. It asks that server for a new code. A stale file is replaced.
 - [ ] Gate: `cargo test --test guard_web && cargo clippy -- -D warnings`
 
 ### Task 20: Demo data

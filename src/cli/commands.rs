@@ -1012,7 +1012,7 @@ fn table_width() -> usize {
 
 fn cmd_open(demo_mode: bool) -> Result<Answer> {
     if !demo_mode && let Some(address) = web::running()? {
-        open::that(&address).map_err(|error| {
+        web::show(&address).map_err(|error| {
             Error::new(
                 Kind::Failure,
                 "storage",
@@ -1039,11 +1039,8 @@ fn cmd_open(demo_mode: bool) -> Result<Answer> {
     } else {
         (open_store()?, None)
     };
-    let state = web::AppState {
-        store: std::sync::Arc::new(std::sync::Mutex::new(s)),
-        token,
-        port: 4777,
-    };
+    let store = std::sync::Arc::new(std::sync::Mutex::new(s));
+    let state = web::AppState::new(store, token, 4777);
     let runtime = tokio::runtime::Runtime::new().map_err(|error| {
         Error::new(
             Kind::Failure,

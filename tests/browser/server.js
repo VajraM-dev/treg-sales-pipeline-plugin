@@ -2,6 +2,7 @@
 // Stand-in for the real server: web/ plus /api/* from web/fixtures, changes kept in memory.
 // start() is the only place that launches the app. To test the real program, make it
 // run "pipeline open --demo" and return that address as url.
+const crypto = require('node:crypto');
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -22,6 +23,9 @@ async function start() {
   let origin = '';
   db.leads = {};
   for (const l of LISTS.flatMap(k => db.today[k])) db.leads[l.lead_id] = JSON.parse(JSON.stringify(l));
+  const token = crypto.randomBytes(32).toString('hex');
+  const code = crypto.randomBytes(32).toString('hex');
+  const codes = new Set([code]); // each works once
 
   const snapshot = () => history.push(JSON.stringify(db));
   const leads = () => LISTS.flatMap(k => db.today[k]);
@@ -225,8 +229,11 @@ async function start() {
       if (url.pathname.startsWith('/api/')) {
         const text = Buffer.concat(chunks).toString('utf8');
         const body = text ? JSON.parse(text) : undefined;
+        const signIn = url.pathname === '/api/session';
+        if (!signIn && req.headers['x-pipeline-token'] !== token) return json(401, null, 'Open the dashboard with: pipeline open');
         if (req.method !== 'GET') {
           if (req.headers.origin !== origin || req.headers['x-pipeline'] !== '1') return json(403, null, 'Forbidden.');
+          if (signIn) return codes.delete(body.code) ? json(200, { token }) : json(401, null, 'Open the dashboard with: pipeline open');
           requests.push({ method: req.method, path: url.pathname, body });
         }
         const data = handle(req.method, url, body);
@@ -246,7 +253,7 @@ async function start() {
   const { port } = server.address();
   origin = `http://127.0.0.1:${port}`;
   const stop = () => new Promise(done => { server.close(() => done()); server.closeAllConnections(); });
-  return { url: origin + '/', db, requests, stop, restart: () => listen(port) };
+  return { url: `${origin}/#c=${code}`, token, db, requests, stop, restart: () => listen(port) };
 }
 
 module.exports = { start };

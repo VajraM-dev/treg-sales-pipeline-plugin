@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 
-use super::{AppState, failure_response, lock_store};
+use super::{AppState, auth, failure_response, lock_store};
 use crate::Result;
 use crate::cli::output::Output;
 use crate::error::{Error, Kind};
@@ -23,6 +23,8 @@ use crate::store::profiles;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/api/session", post(post_session))
+        .route("/api/launch", post(post_launch))
         .route("/api/state", get(get_state))
         .route("/api/today", get(get_today))
         .route("/api/board", get(get_board))
@@ -108,6 +110,11 @@ fn current_profile(store: &crate::store::Store) -> Result<i64> {
 }
 
 #[derive(Deserialize)]
+struct SessionBody {
+    code: String,
+}
+
+#[derive(Deserialize)]
 struct IdBody {
     id: i64,
 }
@@ -147,6 +154,24 @@ struct ContactsQuery {
     filter: Option<String>,
     #[serde(default)]
     page: Option<String>,
+}
+
+async fn post_session(
+    State(state): State<AppState>,
+    body: std::result::Result<Json<SessionBody>, JsonRejection>,
+) -> Response {
+    let body = match parse_body(body) {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    if !auth::use_code(&state, &body.code) {
+        return auth::refusal(StatusCode::UNAUTHORIZED, auth::OPEN_ADDRESS_MESSAGE);
+    }
+    respond(Ok(json!({"token": state.token})))
+}
+
+async fn post_launch(State(state): State<AppState>) -> Response {
+    respond(auth::new_code(&state).map(|code| json!({"code": code})))
 }
 
 async fn get_state(State(state): State<AppState>) -> Response {

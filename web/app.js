@@ -93,6 +93,7 @@ const S = {
   editing: false,
   pollBusy: false,
   disconnected: false,
+  signedOut: false,
   toastTimer: null
 };
 
@@ -402,13 +403,39 @@ async function fixtureJson(name) {
   return res.json();
 }
 
+function authHeaders() {
+  return { 'X-Pipeline': '1', 'X-Pipeline-Token': sessionStorage.getItem('pipeline-token') || '' };
+}
+
+// Leaves the page as it is, so text being edited can still be copied.
+function noteSignedOut(res) {
+  if (res.status !== 401) return;
+  S.signedOut = true;
+  renderHeader();
+  renderNotice();
+}
+
+// Swaps the one-time code in the start address for the token of this run.
+async function signIn() {
+  const code = new URLSearchParams(location.hash.slice(1)).get('c');
+  if (!code) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  try {
+    const { token } = await api('POST', '/api/session', { code });
+    sessionStorage.setItem('pipeline-token', token);
+  } catch (e) {
+    S.signedOut = false; // This tab may still have a token that works.
+  }
+}
+
 async function api(method, path, body) {
-  const opts = { method, headers: { 'X-Pipeline': '1' }, credentials: 'same-origin' };
+  const opts = { method, headers: authHeaders(), credentials: 'omit' };
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
   }
   const res = await fetch(path, opts);
+  noteSignedOut(res);
   let payload = null;
   try {
     payload = await res.json();
@@ -513,7 +540,7 @@ function renderHeader() {
   }
 
   const lv = $('#lv');
-  if (S.disconnected) {
+  if (S.disconnected || S.signedOut) {
     lv.textContent = 'Not connected';
     lv.className = 'live away';
   } else if (!state) {
@@ -534,6 +561,12 @@ function renderHeader() {
 function renderNotice() {
   const notice = $('#notice');
   clear(notice);
+  if (S.signedOut) {
+    notice.hidden = false;
+    notice.className = 'notice error';
+    notice.append('Open the dashboard with: pipeline open');
+    return;
+  }
   if (S.loading) {
     notice.hidden = false;
     notice.className = 'notice';
@@ -582,6 +615,7 @@ function todayLeadForPerson(personId) {
 }
 
 function renderToday() {
+  if (S.signedOut && S.today) return; // The letter may hold text that could not be saved.
   const rail = $('#today .rail');
   const det = $('#today .det');
   clear(rail);
@@ -2384,7 +2418,8 @@ async function exportExcel() {
   }
   const original = 'Export to Excel';
   try {
-    const res = await fetch('/api/export.xlsx', { credentials: 'same-origin', headers: { 'X-Pipeline': '1' } });
+    const res = await fetch('/api/export.xlsx', { credentials: 'omit', headers: authHeaders() });
+    noteSignedOut(res);
     if (!res.ok) {
       let message = `Export failed (${res.status})`;
       try {
@@ -2480,7 +2515,7 @@ let pollTimer = null;
 let pollFailures = 0;
 let pendingReload = false;
 async function pollState() {
-  if (S.fixtures || S.pollBusy) return;
+  if (S.fixtures || S.signedOut || S.pollBusy) return;
   S.pollBusy = true;
   try {
     let state;
@@ -2662,4 +2697,4 @@ function init() {
   pollTimer = setInterval(pollState, 2000);
 }
 
-init();
+signIn().then(init);
