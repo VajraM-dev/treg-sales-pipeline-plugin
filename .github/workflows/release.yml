@@ -1,0 +1,176 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v2.*'
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: ci
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            archive: zip
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            archive: tar.gz
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+            archive: tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Check tag matches Cargo.toml
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          version=$(awk '
+            /^\[package\]$/ { in_package = 1; next }
+            /^\[/ { in_package = 0 }
+            in_package && /^version[[:space:]]*=/ {
+              sub(/^[^=]*=[[:space:]]*"/, "")
+              sub(/".*$/, "")
+              print
+              exit
+            }
+          ' Cargo.toml)
+          if [ -z "$version" ]; then
+            printf 'Could not read the version from Cargo.toml.\n' >&2
+            exit 1
+          fi
+          if [ "${tag#v}" != "$version" ]; then
+            printf 'Tag %s does not match Cargo.toml version %s.\n' "$tag" "$version" >&2
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: '1.92.0'
+          targets: ${{ matrix.target }}
+      - name: Install musl tools
+        if: contains(matrix.target, 'linux-musl')
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          target='${{ matrix.target }}'
+          case "$target" in
+            x86_64-unknown-linux-musl)
+              export CC_x86_64_unknown_linux_musl=musl-gcc
+              export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
+              ;;
+            aarch64-unknown-linux-musl)
+              export CC_aarch64_unknown_linux_musl=musl-gcc
+              export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
+              ;;
+            x86_64-pc-windows-msvc)
+              export RUSTFLAGS='-C target-feature=+crt-static'
+              ;;
+          esac
+          cargo build --release --locked --target "$target"
+      - name: Check static linking
+        if: contains(matrix.target, 'linux')
+        shell: bash
+        run: |
+          set -euo pipefail
+          description=$(file "target/${{ matrix.target }}/release/pipeline")
+          printf '%s\n' "$description"
+          case "$description" in
+            *"statically linked"*|*"static-pie linked"*) ;;
+            *) printf 'The Linux build is not statically linked.\n' >&2; exit 1 ;;
+          esac
+      - name: Check program version
+        shell: bash
+        run: |
+          set -euo pipefail
+          target='${{ matrix.target }}'
+          os=$(uname -s)
+          arch=$(uname -m)
+          host=''
+          case "$os:$arch" in
+            Linux:x86_64|Linux:amd64) host=x86_64-unknown-linux-musl ;;
+            Linux:aarch64|Linux:arm64) host=aarch64-unknown-linux-musl ;;
+            Darwin:x86_64|Darwin:amd64) host=x86_64-apple-darwin ;;
+            Darwin:arm64|Darwin:aarch64) host=aarch64-apple-darwin ;;
+            MINGW*:x86_64|MSYS*:x86_64|CYGWIN*:x86_64) host=x86_64-pc-windows-msvc ;;
+          esac
+          if [ "$host" != "$target" ]; then
+            printf 'Skipping version check for %s on %s %s.\n' "$target" "$os" "$arch"
+            exit 0
+          fi
+          binary="target/$target/release/pipeline"
+          if [ "$target" = "x86_64-pc-windows-msvc" ]; then
+            binary="$binary.exe"
+          fi
+          "$binary" --version
+      - name: Package archive
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          tar -czf "dist/pipeline-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" pipeline
+      - name: Package Windows archive
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/pipeline.exe" dist/pipeline.exe
+          Compress-Archive -Path dist/pipeline.exe -DestinationPath "dist/pipeline-${{ matrix.target }}.zip" -Force
+          Remove-Item dist/pipeline.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pipeline-${{ matrix.target }}
+          path: dist/pipeline-${{ matrix.target }}.*
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: release
+          merge-multiple: true
+      - name: Checksums and license
+        run: |
+          set -euo pipefail
+          cd release
+          sha256sum pipeline-* > SHA256SUMS
+          cp ../LICENSE LICENSE
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          flags=()
+          case "$GITHUB_REF_NAME" in
+            *-*) flags+=(--prerelease) ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" release/* --verify-tag "${flags[@]}" --title "$GITHUB_REF_NAME" --notes "Release $GITHUB_REF_NAME"
