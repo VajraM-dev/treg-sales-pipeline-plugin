@@ -1,0 +1,73 @@
+{
+  "revision": 42,
+  "today": "2027-01-12",
+  "demo": false,
+  "profile": {
+    "id": 1,
+    "name": "My agency",
+    "kind": "agency",
+    "sender_name": "Alex Sample",
+    "signature": "Alex Sample\nExample Agency",
+    "postal_address": "1 Sample Street, Dublin, Ireland",
+    "weekly_target": 20,
+    "calendar_url": "https://calendar.example/alex",
+    "is_current": true
+  },
+  "profiles": [
+    {
+      "id": 1,
+      "name": "My agency",
+      "kind": "agency",
+      "sender_name": "Alex Sample",
+      "signature": "Alex Sample\nExample Agency",
+      "postal_address": "1 Sample Street, Dublin, Ireland",
+      "weekly_target": 20,
+      "calendar_url": "https://calendar.example/alex",
+      "is_current": true
+    },
+    {
+      "id": 2,
+      "name": "My second agency",
+      "kind": "agency",
+      "sender_name": "Alex Sample",
+      "signature": "Alex Sample\nExample Agency",
+      "postal_address": "1 Sample Street, Dublin, Ireland",
+      "weekly_target": 20,
+      "calendar_url": null,
+      "is_current": false
+    }
+  ],
+  "week": {
+    "sent": 12,
+    "target": 20,
+    "replies": 2,
+    "meetings": 1
+  },
+  "agent": "listening",
+  "requests": [
+    {
+      "id": 2,
+      "action": "shorten",
+      "person_id": 3,
+      "person": "Mara Lindqvist",
+      "campaign_id": 1,
+      "bet": "Distributors who still type in emailed orders",
+      "text": "",
+      "state": "waiting",
+      "result": null,
+      "created_at": "2027-01-12T08:55:00Z"
+    },
+    {
+      "id": 1,
+      "action": "custom",
+      "person_id": 8,
+      "person": "Aoife Brennan",
+      "campaign_id": 4,
+      "bet": "Insurers with slow claims intake",
+      "text": "Has anything changed at their company?",
+      "state": "done",
+      "result": "Nothing new since the trade directory entry of 28 December.",
+      "created_at": "2027-01-12T08:30:00Z"
+    }
+  ]
+}

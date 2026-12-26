@@ -64,9 +64,9 @@ No two tasks in a wave edit the same file. Task 2 creates every module file and 
 | `web/{index.html,app.css,app.js}`, `web/font.woff2`, `web/fixtures/*.json` | Dashboard | 8 |
 | `src/cli/{output,menu}.rs` | Output shape and menu | 9 |
 | `install/{install.sh,install.ps1}` | Installers | 10 |
-| `data/country_rules.json` | Cold email rules | 11 |
+| `data/country_rules.json` | Cold email rules, a plain list. Task 2 adds it empty | 11 |
 | `data/recipes.json`, `tests/fixtures/treg/*.json` | Lookup definitions and sample answers | 12 |
-| `src/service/{leads,today,contacts,bets,undo,requests}.rs` | Every operation | 13 |
+| `src/service/{leads,today,contacts,bets,profiles,undo,requests}.rs` | Every operation | 13 |
 | `src/recipes.rs` | Estimates and runs recipes | 14 |
 | `src/import.rs` | 1.x import | 15 |
 | `src/export.rs` | Excel export | 16 |
@@ -84,6 +84,10 @@ No two tasks in a wave edit the same file. Task 2 creates every module file and 
 - SQLite opens with WAL, `foreign_keys=ON` and a 5 second busy timeout.
 - User-facing text is plain English. It contains no internal field names.
 - No `unwrap` or `expect` outside tests, except on constants.
+- Countries are stored and compared as English names, such as "Ireland".
+- Get today's date from `crate::today()` and the data folder from `store::home()`.
+- `src/model.rs` holds the exact types. Its views have the keys in `web/fixtures`, checked by `tests/fixtures.rs`.
+- Library versions are recent and some names changed (jiff has `ZonedDateTime`, not `Zoned`; rusqlite's `ToSql` takes an `Assign`). Read the source under `~/.cargo/registry/src` when unsure.
 
 ### Database
 
@@ -176,6 +180,7 @@ pub enum Detail { None, Reply { kind: ReplyKind, text: String, until: Option<Dat
 pub enum Missing { Fit, Route, VerifiedEmail, CountryConsent(String), CountryUnknown(String), Message }
 pub fn missing(lead: &Lead, person: &Person, routes: &[Route], has_draft: bool, rules: &CountryRules) -> Option<Missing>;
 pub fn change(lead: &Lead, to: Status, detail: &Detail, missing: Option<&Missing>, today: Date) -> Result<Lead>;
+// Detail in JSON has a "type": {"type":"reply","kind":"question","text":"..."}, {"type":"none"}
 pub enum MessageKind { First, Followup, Answer }                            // in model.rs
 pub fn mark_sent(lead: &Lead, kind: MessageKind, today: Date) -> Result<Lead>;
 pub fn sweep(lead: &Lead, today: Date) -> Option<Lead>;
@@ -185,7 +190,7 @@ pub fn normalize_domain(input: &str) -> Result<String>;                     // r
 pub fn is_shared_domain(domain: &str) -> bool;                              // free mail and shared platforms
 pub fn parse_usd(input: &str) -> Result<i64>;                               // "3.50" gives 3_500_000
 pub enum Permission { Allowed { lines: Vec<String> }, ConsentNeeded, Unknown }
-impl CountryRules { pub fn email(&self, country: &str, named: bool) -> Permission; }
+impl CountryRules { pub fn shipped() -> CountryRules; pub fn email(&self, country: &str, named: bool) -> Permission; }
 
 // store
 pub struct Store { /* rusqlite::Connection */ }
@@ -194,6 +199,7 @@ impl Store {
   pub fn write<T>(&mut self, f: impl FnOnce(&Transaction) -> Result<T>) -> Result<T>;
   pub fn read(&self) -> &Connection;
 }
+pub fn home() -> Result<PathBuf>;                                          // PIPELINE_HOME or the standard folder
 pub fn suppression::add(tx: &Transaction, value: &str, kind: &str) -> Result<()>;
 pub fn suppression::hit(conn: &Connection, values: &[&str]) -> Result<bool>; // tries every salt
 
@@ -202,6 +208,8 @@ pub struct Reply { pub result: serde_json::Value, pub charged_micro: Option<i64>
 pub trait Treg { fn call(&self, endpoint: &str, body: &Value, cap_micro: i64, idem_key: &str) -> Result<Reply>;
   fn price(&self, endpoint: &str) -> Result<Price>; fn check(&self) -> Result<String>; }
 pub struct Price { pub likely_micro: i64, pub max_micro: i64, pub free_left: Option<u32> }
+pub struct TregCommand { pub program: PathBuf, pub timeout: Duration }      // implements Treg
+impl TregCommand { pub fn find(path: &OsStr) -> Result<TregCommand>; }     // path is the value of PATH
 
 // service: every function takes &mut Store and returns serializable views
 pub fn today(s, profile, today) -> Result<TodayView>;
@@ -228,7 +236,7 @@ pub fn add_opportunity(s, profile, text, url, dated_on) -> Result<()>;
 pub fn set_fit(s, lead_id, fit, reason, guess, why_person) -> Result<LeadView>;
 pub fn state(s, profile, today) -> Result<StateView>;
 pub fn request_add(s, profile, NewRequest) -> Result<i64>;
-pub fn request_claim(s, now) -> Result<Option<RequestView>>;
+pub fn request_claim(s, now) -> Result<Option<RequestView>>;                // also the heartbeat; a heartbeat alone keeps the revision
 pub fn request_finish(s, id, ok: bool, result: &str) -> Result<()>;
 
 // recipes, import, export, web
@@ -240,7 +248,17 @@ pub fn import::plan(from: &Path) -> Result<ImportPlan>;                       //
 pub fn import::apply(s: &mut Store, plan: &ImportPlan) -> Result<ImportReport>;
 pub fn export::workbook(s: &Store, profile: i64) -> Result<Vec<u8>>;
 pub fn web::router(state: AppState) -> axum::Router;                          // tests call this directly
-pub async fn web::serve(state: AppState, port: Option<u16>) -> Result<()>;
+pub async fn web::serve(state: AppState, port: Option<u16>) -> Result<()>;   // also opens the browser
+pub fn web::running() -> Result<Option<String>>;                            // address of a running server
+pub fn web::auth::new_token() -> Result<String>;
+pub fn demo::load(s: &mut Store, today: Date) -> Result<()>;                // sets meta.demo to 1
+
+// cli: `Output` is the shape below, also used by the server
+impl Output { pub fn success(data: impl Serialize, next: &[&str]) -> Result<Output>;
+  pub fn failure(error: &Error, next: &[&str]) -> Output; pub fn print(&self, json: bool, text: &str); }
+pub fn output::table(headers: &[&str], rows: &[Vec<String>], width: usize) -> String;
+pub fn menu::step(items: &[Item], selected: usize, key: KeyEvent) -> Step;
+pub fn menu::choose(heading: &str, items: &[Item]) -> Result<Option<usize>>;
 ```
 
 ### Status rules
@@ -351,7 +369,7 @@ Standard input must be closed with `< /dev/null`; opencode can hang otherwise.
 - [ ] Run `cargo check --all-targets`. Expected: no errors. Commit: `Add contracts for the Rust program`.
 
 ### Task 3: Guard tests
-**Model:** Opus · **Files:** `tests/guard_rules.rs`, `tests/guard_store.rs`, `tests/guard_treg.rs`, `tests/guard_import.rs`, `tests/guard_web.rs`, `tests/common/mod.rs`
+**Model:** Opus · **Files:** `tests/guard_rules.rs`, `tests/guard_store.rs`, `tests/guard_treg.rs`, `tests/guard_import.rs`, `tests/guard_web.rs`, `tests/common/mod.rs`, `tests/common/fake_treg.rs`
 
 DeepSeek may not edit these files. Write them before Wave 1. Each row is at least one test.
 
@@ -396,7 +414,7 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 | web | Request with an unknown action or 301 characters | 400 |
 | web | Request tries to approve a budget or mark sent | no such action |
 
-- [ ] The fake Treg is a small test binary placed on a temporary PATH. It logs each call and replays `tests/fixtures/treg/*.json`.
+- [ ] The fake Treg is a small test binary placed on a temporary PATH. `Cargo.toml` already declares it as `fake_treg`, built only for tests; copy `env!("CARGO_BIN_EXE_fake_treg")` there as `treg`. It logs each call and replays `tests/fixtures/treg/*.json`.
 - [ ] Run `cargo test --no-run`. Expected: compiles. Commit: `Add guard tests`.
 
 ### Task 4: Prove Codex can listen

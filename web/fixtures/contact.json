@@ -1,0 +1,101 @@
+{
+  "person_id": 11,
+  "name": "Hugo Perrin",
+  "role": "IT Director",
+  "company": "Maison Tellier",
+  "industry": "Homeware wholesale",
+  "size": "95 staff",
+  "city": "Lille",
+  "country": "France",
+  "bets": [
+    "Distributors who still type in emailed orders",
+    "Manufacturers planning stock in spreadsheets"
+  ],
+  "last_contact": "2026-12-14",
+  "state": "closed",
+  "suggest_delete": false,
+  "domain": "maisontellier.example",
+  "fit": "yes",
+  "fit_reason": "Wrong time: building it in-house",
+  "routes": [
+    {
+      "id": 11,
+      "person_id": 11,
+      "kind": "email",
+      "value": "hugo@maisontellier.example",
+      "result": "valid",
+      "checked_on": "2026-12-01",
+      "consent_source": null,
+      "consent_on": null
+    }
+  ],
+  "signals": [
+    {
+      "id": 11,
+      "company_id": 11,
+      "fact": "Hiring two order clerks.",
+      "label": "Careers page",
+      "url": "https://maisontellier.example/careers",
+      "dated_on": "2026-11-28",
+      "checked_on": "2027-01-12"
+    }
+  ],
+  "source_label": "Company team page",
+  "source_url": "https://maisontellier.example/team",
+  "found_on": "2026-10-12",
+  "opted_out_on": null,
+  "warning": null,
+  "leads": [
+    {
+      "lead_id": 11,
+      "campaign_id": 1,
+      "bet": "Distributors who still type in emailed orders",
+      "status": "closed",
+      "has_message": false
+    },
+    {
+      "lead_id": 15,
+      "campaign_id": 3,
+      "bet": "Manufacturers planning stock in spreadsheets",
+      "status": "not_ready",
+      "has_message": false
+    }
+  ],
+  "history": [
+    {
+      "at": "2027-01-04T09:00:00Z",
+      "bet": "Distributors who still type in emailed orders",
+      "kind": "status",
+      "title": "You closed it as lost",
+      "text": "Already building it in-house"
+    },
+    {
+      "at": "2026-12-16T09:00:00Z",
+      "bet": "Distributors who still type in emailed orders",
+      "kind": "reply",
+      "title": "They replied",
+      "text": "We started our own project in autumn. Ask me again in summer."
+    },
+    {
+      "at": "2026-12-14T09:00:00Z",
+      "bet": "Distributors who still type in emailed orders",
+      "kind": "sent",
+      "title": "You sent follow-up 1",
+      "text": ""
+    },
+    {
+      "at": "2026-12-08T09:00:00Z",
+      "bet": "Distributors who still type in emailed orders",
+      "kind": "sent",
+      "title": "You sent the first message",
+      "text": "Asked about orders arriving by email"
+    },
+    {
+      "at": "2026-10-12T09:00:00Z",
+      "bet": "Manufacturers planning stock in spreadsheets",
+      "kind": "found",
+      "title": "Found for an earlier bet",
+      "text": "Never contacted for it"
+    }
+  ]
+}

@@ -1,0 +1,247 @@
+{
+  "people": [
+    {
+      "person_id": 1,
+      "name": "Ines Fabre",
+      "role": "Customer Service Lead",
+      "company": "Bluefen Travel",
+      "industry": "Travel",
+      "size": "120 staff",
+      "city": "Stockholm",
+      "country": "Sweden",
+      "bets": [
+        "Travel firms with a growing support queue"
+      ],
+      "last_contact": "2027-01-11",
+      "state": "replied",
+      "suggest_delete": false
+    },
+    {
+      "person_id": 2,
+      "name": "Owen Achterberg",
+      "role": "Operations Director",
+      "company": "Kestrel Foods",
+      "industry": "Food distribution",
+      "size": "210 staff",
+      "city": "Dublin",
+      "country": "Ireland",
+      "bets": [
+        "Distributors who still type in emailed orders"
+      ],
+      "last_contact": "2027-01-06",
+      "state": "waiting",
+      "suggest_delete": false
+    },
+    {
+      "person_id": 3,
+      "name": "Mara Lindqvist",
+      "role": "Head of Operations",
+      "company": "Harbour & Pine Logistics",
+      "industry": "Logistics",
+      "size": "340 staff",
+      "city": "Lyon",
+      "country": "France",
+      "bets": [
+        "Distributors who still type in emailed orders"
+      ],
+      "last_contact": null,
+      "state": "ready",
+      "suggest_delete": false
+    },
+    {
+      "person_id": 4,
+      "name": "Tom Okafor",
+      "role": "Finance Director",
+      "company": "Alder Supply Co",
+      "industry": "Building supplies",
+      "size": "160 staff",
+      "city": "Cork",
+      "country": "Ireland",
+      "bets": [
+        "Distributors who still type in emailed orders"
+      ],
+      "last_contact": null,
+      "state": "ready",
+      "suggest_delete": false
+    },
+    {
+      "person_id": 5,
+      "name": "Jonas Weil",
+      "role": "Head of Service",
+      "company": "Tarn Mobility",
+      "industry": "Vehicle leasing",
+      "size": "180 staff",
+      "city": "Berlin",
+      "country": "Germany",
+      "bets": [
+        "Travel firms with a growing support queue"
+      ],
+      "last_contact": null,
+      "state": "not_ready",
+      "suggest_delete": false
+    },
+    {
+      "person_id": 6,
+      "name": "Léa Morvan",
+      "role": "Plant Manager",
+      "company": "Corvane Packaging",
+      "industry": "Packaging",
+      "size": "130 staff",
+      "city": "Nantes",
+      "country": "France",
+      "bets": [
+        "Distributors who still type in emailed orders"
+      ],
+      "last_contact": null,
+      "state": "not_ready",
+      "suggest_delete": false
+    },
+    {
+      "person_id": 7,
+      "name": "Petra Nyman",
+      "role": "COO",
+      "company": "Solvik Interiors",
+      "industry": "Interiors",
+      "size": "85 staff",
+      "city": "Helsinki",
+      "country": "Finland",
+      "bets": [
+        "Travel firms with a growing support queue"
+      ],
+      "last_contact": "2027-01-07",
+      "state": "waiting",
+      "suggest_delete": false
+    },
+    {
+      "person_id": 8,
+      "name": "Aoife Brennan",
+      "role": "Claims Manager",
+      "company": "Fenmark Cover",
+      "industry": "Insurance",
+      "size": "60 staff",
+      "city": "Galway",
+      "country": "Ireland",
+      "bets": [
+        "Insurers with slow claims intake"
+      ],
+      "last_contact": "2026-12-31",
+      "state": "waiting",
+      "suggest_delete": false
+    },
+    {
+      "person_id": 9,
+      "name": "Ravi Menon",
+      "role": "Practice Director",
+      "company": "Larkspur Clinics",
+      "industry": "Healthcare",
+      "size": "70 staff",
+      "city": "Dublin",
+      "country": "Ireland",
+      "bets": [
+        "Distributors who still type in emailed orders"
+      ],
+      "last_contact": "2027-01-09",
+      "state": "meeting",
+      "suggest_delete": false
+    },
+    {
+      "person_id": 10,
+      "name": "Elsa Krantz",
+      "role": "Head of Planning",
+      "company": "Norrvind Freight",
+      "industry": "Freight",
+      "size": "240 staff",
+      "city": "Malmö",
+      "country": "Sweden",
+      "bets": [
+        "Travel firms with a growing support queue"
+      ],
+      "last_contact": "2027-01-05",
+      "state": "snoozed",
+      "suggest_delete": false
+    },
+    {
+      "person_id": 11,
+      "name": "Hugo Perrin",
+      "role": "IT Director",
+      "company": "Maison Tellier",
+      "industry": "Homeware wholesale",
+      "size": "95 staff",
+      "city": "Lille",
+      "country": "France",
+      "bets": [
+        "Distributors who still type in emailed orders",
+        "Manufacturers planning stock in spreadsheets"
+      ],
+      "last_contact": "2026-12-14",
+      "state": "closed",
+      "suggest_delete": false
+    },
+    {
+      "person_id": 12,
+      "name": "Clara Nyholm",
+      "role": "Managing Director",
+      "company": "Isbrook Tours",
+      "industry": "Travel",
+      "size": "9 staff",
+      "city": "Turku",
+      "country": "Finland",
+      "bets": [
+        "Travel firms with a growing support queue"
+      ],
+      "last_contact": null,
+      "state": "not_a_fit",
+      "suggest_delete": false
+    },
+    {
+      "person_id": 13,
+      "name": "Declan Roche",
+      "role": "Operations Manager",
+      "company": "Moyle Paper",
+      "industry": "Packaging",
+      "size": "75 staff",
+      "city": "Cork",
+      "country": "Ireland",
+      "bets": [
+        "Distributors who still type in emailed orders"
+      ],
+      "last_contact": null,
+      "state": "not_a_fit",
+      "suggest_delete": false
+    },
+    {
+      "person_id": 14,
+      "name": "Sofie Aalto",
+      "role": "Head of Customer Care",
+      "company": "Linnea Rail Holidays",
+      "industry": "Travel",
+      "size": "150 staff",
+      "city": "Uppsala",
+      "country": "Sweden",
+      "bets": [
+        "Travel firms with a growing support queue"
+      ],
+      "last_contact": "2026-12-17",
+      "state": "do_not_contact",
+      "suggest_delete": false
+    },
+    {
+      "person_id": 15,
+      "name": "Nils Sandgren",
+      "role": "Office Manager",
+      "company": "Ekholm Supplies",
+      "industry": "Office supplies",
+      "size": "40 staff",
+      "city": "Gothenburg",
+      "country": "Sweden",
+      "bets": [],
+      "last_contact": null,
+      "state": "no_bet",
+      "suggest_delete": true
+    }
+  ],
+  "page": 1,
+  "pages": 1,
+  "matching": 15,
+  "total": 15
+}

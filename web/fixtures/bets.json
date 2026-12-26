@@ -1,0 +1,130 @@
+{
+  "bets": [
+    {
+      "campaign_id": 1,
+      "title": "Distributors who still type in emailed orders",
+      "state": "running",
+      "segment": "Distributors with 50 to 400 staff",
+      "problem": "Staff retype orders that arrive by email",
+      "buyer": "Head of operations",
+      "offer": "A tool that reads orders for staff to check",
+      "proof": "",
+      "countries": [
+        "France",
+        "Ireland"
+      ],
+      "evidence": "Order-desk job ads mention retyping emailed orders.",
+      "contacted": 31,
+      "replied": 2,
+      "meetings": 1,
+      "verdict": "too_early",
+      "to_go": 19,
+      "said": [
+        "How does it handle handwritten notes?",
+        "We looked at this last year, too expensive."
+      ],
+      "budget": {
+        "campaign_id": 1,
+        "approved_micro": 5000000,
+        "charged_micro": 3120000,
+        "reserved_micro": 40000,
+        "left_micro": 1840000
+      }
+    },
+    {
+      "campaign_id": 2,
+      "title": "Travel firms with a growing support queue",
+      "state": "running",
+      "segment": "Travel firms with 50 to 300 staff",
+      "problem": "Support questions grow faster than the team",
+      "buyer": "Customer service lead",
+      "offer": "Suggested answers that staff approve",
+      "proof": "Cut reply time for one travel client, who agreed to be quoted.",
+      "countries": [
+        "Sweden",
+        "Finland"
+      ],
+      "evidence": "Support job ads doubled in this group.",
+      "contacted": 54,
+      "replied": 5,
+      "meetings": 2,
+      "verdict": "enough_to_review",
+      "to_go": 0,
+      "said": [
+        "Refunds are the messy ones.",
+        "Send me an example in Swedish."
+      ],
+      "budget": {
+        "campaign_id": 2,
+        "approved_micro": 8000000,
+        "charged_micro": 6450000,
+        "reserved_micro": 0,
+        "left_micro": 1550000
+      }
+    },
+    {
+      "campaign_id": 3,
+      "title": "Manufacturers planning stock in spreadsheets",
+      "state": "suggested",
+      "segment": "Manufacturers with 100 to 500 staff",
+      "problem": "Stock plans live in spreadsheets and drift",
+      "buyer": "Plant or planning manager",
+      "offer": "A four-week forecast trial on their own data",
+      "proof": "",
+      "countries": [
+        "France"
+      ],
+      "evidence": "Planner job ads that mention Excel are rising in this group. Budget needed to test: $3, enough to find and check about 20 people.",
+      "contacted": 0,
+      "replied": 0,
+      "meetings": 0,
+      "verdict": "too_early",
+      "to_go": 50,
+      "said": [],
+      "budget": null
+    },
+    {
+      "campaign_id": 4,
+      "title": "Insurers with slow claims intake",
+      "state": "stopped",
+      "segment": "Insurers with under 100 staff",
+      "problem": "Claim documents are checked by hand",
+      "buyer": "Claims manager",
+      "offer": "A tool that sorts claim documents for staff",
+      "proof": "",
+      "countries": [
+        "Ireland"
+      ],
+      "evidence": "Reviews complain about slow claims.",
+      "contacted": 12,
+      "replied": 0,
+      "meetings": 0,
+      "verdict": "too_early",
+      "to_go": 38,
+      "said": [],
+      "budget": {
+        "campaign_id": 4,
+        "approved_micro": 2000000,
+        "charged_micro": 1100000,
+        "reserved_micro": 0,
+        "left_micro": 900000
+      }
+    }
+  ],
+  "opportunities": [
+    {
+      "id": 1,
+      "profile_id": 1,
+      "text": "Quayside Museums asks for help with group booking emails.",
+      "url": "https://quayside.example/tenders/group-bookings",
+      "dated_on": "2027-01-09"
+    },
+    {
+      "id": 2,
+      "profile_id": 1,
+      "text": "Birchline Vets is replacing its phone booking system.",
+      "url": "https://birchline.example/news/booking",
+      "dated_on": "2027-01-06"
+    }
+  ]
+}

@@ -1,0 +1,314 @@
+{
+  "date": "2027-01-12",
+  "replies": [
+    {
+      "lead_id": 1,
+      "person_id": 1,
+      "campaign_id": 2,
+      "bet": "Travel firms with a growing support queue",
+      "name": "Ines Fabre",
+      "role": "Customer Service Lead",
+      "company": "Bluefen Travel",
+      "city": "Stockholm",
+      "country": "Sweden",
+      "status": "replied",
+      "status_since": "2027-01-11",
+      "line": "Asked how it handles refunds",
+      "next_step": "Answer today",
+      "due_on": "2027-01-12",
+      "missing": null,
+      "fit": "yes",
+      "fit_reason": "Support team doubled in a year",
+      "why_person": "Leads the 14-person support team.",
+      "guess": "Refund questions take up most of their peak-season queue.",
+      "signal": {
+        "id": 1,
+        "company_id": 1,
+        "fact": "Doubled the support team in a year.",
+        "label": "Company team page",
+        "url": "https://bluefen.example/team",
+        "dated_on": "2027-01-04",
+        "checked_on": "2027-01-12"
+      },
+      "reason_now": true,
+      "routes": [
+        {
+          "id": 1,
+          "person_id": 1,
+          "kind": "email",
+          "value": "ines@bluefen.example",
+          "result": "valid",
+          "checked_on": "2027-01-04",
+          "consent_source": null,
+          "consent_on": null
+        }
+      ],
+      "reply": {
+        "text": "Interesting timing. Before we talk, how does this deal with refund requests? Those are the messy ones.",
+        "at": "2027-01-11T14:20:00Z"
+      },
+      "message": {
+        "kind": "answer",
+        "body": "Hi Ines,\n\nGood question. Refunds are where I would keep a person in charge. The tool gathers the booking, the fare rules and the customer’s message, then suggests an answer. Your team approves it.\n\nCould you share two or three typical refund cases with the names removed? I will show you what it does with them on a short call.",
+        "fact_text": "Refunds",
+        "footer": []
+      },
+      "close_reason": null,
+      "deal_minor": null,
+      "deal_currency": null,
+      "history": [
+        {
+          "at": "2027-01-11T14:20:00Z",
+          "bet": "Travel firms with a growing support queue",
+          "kind": "reply",
+          "title": "They replied",
+          "text": "Interesting timing. Before we talk, how does this deal with refund requests? Those are the messy ones."
+        },
+        {
+          "at": "2027-01-05T09:00:00Z",
+          "bet": "Travel firms with a growing support queue",
+          "kind": "sent",
+          "title": "You sent the first message",
+          "text": "Asked how the team handles peak-season questions"
+        },
+        {
+          "at": "2027-01-04T09:00:00Z",
+          "bet": "Travel firms with a growing support queue",
+          "kind": "checked",
+          "title": "Email verified",
+          "text": ""
+        }
+      ]
+    }
+  ],
+  "followups": [
+    {
+      "lead_id": 2,
+      "person_id": 2,
+      "campaign_id": 1,
+      "bet": "Distributors who still type in emailed orders",
+      "name": "Owen Achterberg",
+      "role": "Operations Director",
+      "company": "Kestrel Foods",
+      "city": "Dublin",
+      "country": "Ireland",
+      "status": "waiting",
+      "status_since": "2027-01-06",
+      "line": "No reply after 4 working days",
+      "next_step": "Follow-up 1 of 2, due today",
+      "due_on": "2027-01-12",
+      "missing": null,
+      "fit": "yes",
+      "fit_reason": "Second warehouse opened",
+      "why_person": "Owns planning for both sites.",
+      "guess": "Planning for two sites still runs on spreadsheets.",
+      "signal": {
+        "id": 2,
+        "company_id": 2,
+        "fact": "Opened a second warehouse and is hiring stock planners.",
+        "label": "Company news",
+        "url": "https://kestrelfoods.example/news/second-warehouse",
+        "dated_on": "2027-01-04",
+        "checked_on": "2027-01-12"
+      },
+      "reason_now": true,
+      "routes": [
+        {
+          "id": 2,
+          "person_id": 2,
+          "kind": "email",
+          "value": "owen@kestrelfoods.example",
+          "result": "valid",
+          "checked_on": "2027-01-05",
+          "consent_source": null,
+          "consent_on": null
+        }
+      ],
+      "reply": null,
+      "message": {
+        "kind": "followup",
+        "body": "Hi Owen,\n\nOne thought to add to my last note. With a second warehouse open, the first few weeks of stock data are usually enough to see where the spreadsheet plan drifts.\n\nWould it help if I showed you what that check looks like?",
+        "fact_text": "a second warehouse open",
+        "footer": [
+          "Example Agency, 1 Sample Street, Dublin, Ireland",
+          "I found your details on your company's news page.",
+          "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+        ]
+      },
+      "close_reason": null,
+      "deal_minor": null,
+      "deal_currency": null,
+      "history": [
+        {
+          "at": "2027-01-06T09:00:00Z",
+          "bet": "Distributors who still type in emailed orders",
+          "kind": "sent",
+          "title": "You sent the first message",
+          "text": "Asked how two sites share one stock plan"
+        },
+        {
+          "at": "2027-01-05T09:00:00Z",
+          "bet": "Distributors who still type in emailed orders",
+          "kind": "checked",
+          "title": "Email verified",
+          "text": ""
+        },
+        {
+          "at": "2027-01-04T09:00:00Z",
+          "bet": "Distributors who still type in emailed orders",
+          "kind": "found",
+          "title": "Found",
+          "text": "Warehouse opening news"
+        }
+      ]
+    }
+  ],
+  "first_messages": [
+    {
+      "lead_id": 3,
+      "person_id": 3,
+      "campaign_id": 1,
+      "bet": "Distributors who still type in emailed orders",
+      "name": "Mara Lindqvist",
+      "role": "Head of Operations",
+      "company": "Harbour & Pine Logistics",
+      "city": "Lyon",
+      "country": "France",
+      "status": "ready",
+      "status_since": "2027-01-11",
+      "line": "Hiring 4 order-desk coordinators",
+      "next_step": "Send first message",
+      "due_on": null,
+      "missing": null,
+      "fit": "yes",
+      "fit_reason": "Hiring 4 order-desk coordinators",
+      "why_person": "Runs the team doing the hiring.",
+      "guess": "Orders arrive by email and get typed in by hand.",
+      "signal": {
+        "id": 3,
+        "company_id": 3,
+        "fact": "Posted 4 order-desk jobs in the last 3 weeks.",
+        "label": "Careers page",
+        "url": "https://harbourpine.example/careers",
+        "dated_on": "2027-01-08",
+        "checked_on": "2027-01-12"
+      },
+      "reason_now": true,
+      "routes": [
+        {
+          "id": 3,
+          "person_id": 3,
+          "kind": "email",
+          "value": "mara@harbourpine.example",
+          "result": "valid",
+          "checked_on": "2027-01-11",
+          "consent_source": null,
+          "consent_on": null
+        }
+      ],
+      "reply": null,
+      "message": {
+        "kind": "first",
+        "body": "Hi Mara,\n\nI saw Harbour & Pine is hiring four order-desk coordinators this month. Is most of that work re-keying orders that arrive by email?\n\nI build tools that read those orders and prepare them for your team to check, so people only handle the exceptions.\n\nWould a 15-minute look at how it could work on your orders be useful?",
+        "fact_text": "hiring four order-desk coordinators",
+        "footer": [
+          "Example Agency, 1 Sample Street, Dublin, Ireland",
+          "I found your details on your company's careers page.",
+          "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+        ]
+      },
+      "close_reason": null,
+      "deal_minor": null,
+      "deal_currency": null,
+      "history": [
+        {
+          "at": "2027-01-11T09:00:00Z",
+          "bet": "Distributors who still type in emailed orders",
+          "kind": "checked",
+          "title": "Email verified",
+          "text": ""
+        },
+        {
+          "at": "2027-01-08T09:00:00Z",
+          "bet": "Distributors who still type in emailed orders",
+          "kind": "found",
+          "title": "Found",
+          "text": "4 order-desk job ads"
+        }
+      ]
+    },
+    {
+      "lead_id": 4,
+      "person_id": 4,
+      "campaign_id": 1,
+      "bet": "Distributors who still type in emailed orders",
+      "name": "Tom Okafor",
+      "role": "Finance Director",
+      "company": "Alder Supply Co",
+      "city": "Cork",
+      "country": "Ireland",
+      "status": "ready",
+      "status_since": "2027-01-11",
+      "line": "New finance system announced",
+      "next_step": "Send first message",
+      "due_on": null,
+      "missing": null,
+      "fit": "maybe",
+      "fit_reason": "Invoice volume not confirmed",
+      "why_person": "Named as project sponsor.",
+      "guess": "Supplier invoices still need manual matching before the switch.",
+      "signal": {
+        "id": 4,
+        "company_id": 4,
+        "fact": "Announced a new finance system, going live in April.",
+        "label": "Press release",
+        "url": "https://aldersupply.example/press/finance-system",
+        "dated_on": "2027-01-05",
+        "checked_on": "2027-01-12"
+      },
+      "reason_now": true,
+      "routes": [
+        {
+          "id": 4,
+          "person_id": 4,
+          "kind": "email",
+          "value": "tom@aldersupply.example",
+          "result": "valid",
+          "checked_on": "2027-01-11",
+          "consent_source": null,
+          "consent_on": null
+        }
+      ],
+      "reply": null,
+      "message": {
+        "kind": "first",
+        "body": "Hi Tom,\n\nI read that Alder is moving to a new finance system in April. Will supplier invoices still be matched by hand when it goes live?\n\nI build tools that match invoices to orders and pass only the mismatches to your team.\n\nIs that worth a short conversation before the switch?",
+        "fact_text": "moving to a new finance system in April",
+        "footer": [
+          "Example Agency, 1 Sample Street, Dublin, Ireland",
+          "I found your details on a company press release.",
+          "If you would rather not hear from me, reply \"no thanks\" and I will not write again."
+        ]
+      },
+      "close_reason": null,
+      "deal_minor": null,
+      "deal_currency": null,
+      "history": [
+        {
+          "at": "2027-01-11T09:00:00Z",
+          "bet": "Distributors who still type in emailed orders",
+          "kind": "checked",
+          "title": "Email verified",
+          "text": ""
+        },
+        {
+          "at": "2027-01-05T09:00:00Z",
+          "bet": "Distributors who still type in emailed orders",
+          "kind": "found",
+          "title": "Found",
+          "text": "Press release"
+        }
+      ]
+    }
+  ]
+}
