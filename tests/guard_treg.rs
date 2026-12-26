@@ -21,14 +21,24 @@ use tempfile::TempDir;
 
 const RECIPES: &str = r#"{"recipes":[
   {"id":"emails","title":"Find emails","steps":[
-    {"id":"find","endpoint":"treg.people.email.find","for_each":"person","max_calls":1,"rows":1,
+    {"id":"find","endpoint":"treg.people.email.find","for_each":"person","max_calls":1,"rows":1,"max_usd":"0.10",
      "body":{"full_name":"{person.name}","domain":"{company.domain}"},
      "save":"email","map":{"email":"/output/email"}}]},
   {"id":"checks","title":"Check emails","steps":[
-    {"id":"verify","endpoint":"treg.people.email.verify","for_each":"person","max_calls":1,"rows":1,
+    {"id":"verify","endpoint":"treg.people.email.verify","for_each":"person","max_calls":1,"rows":1,"max_usd":"0.10",
      "body":{"email":"{person.email}"},
-     "save":"email_check","map":{"result":"/output/status"}}]}]}"#;
+     "save":"email_check","map":{"result":"/output/status"}}]},
+  {"id":"companies","title":"Find companies","steps":[
+    {"id":"search","endpoint":"treg.companies.search","for_each":"bet","max_calls":1,"rows":5,"max_usd":"0.10",
+     "body":{"q":"{bet.buyer}","limit":5},
+     "save":"company","list":"/output/companies","map":{"name":"/name","domain":"/domain"}}]},
+  {"id":"people","title":"Find people","steps":[
+    {"id":"search","endpoint":"treg.people.search","for_each":"company","max_calls":1,"rows":5,"max_usd":"0.10",
+     "body":{"company_domain":"{company.domain}","limit":5},
+     "save":"person","list":"/output/people",
+     "map":{"name":"/full_name","role":"/title","url":"/linkedin_url"}}]}]}"#;
 
+/// The `max_usd` of every step above.
 const CAP: i64 = 100_000;
 
 /// A private copy of the fake `treg`, alone in a folder that serves as PATH.
@@ -81,8 +91,8 @@ fn place_treg(folder: &std::path::Path) {
     }
 }
 
-/// Real calls to the fake program with a fixed price, so a run starts it only to make a call.
-struct Priced<'a>(&'a Fake, i64);
+/// Real calls to the fake program, priced at the step's ceiling without starting it.
+struct Priced<'a>(&'a Fake);
 
 impl Treg for Priced<'_> {
     fn call(
@@ -94,10 +104,10 @@ impl Treg for Priced<'_> {
     ) -> sales_pipeline::Result<Reply> {
         self.0.treg.call(endpoint, body, cap, key)
     }
-    fn price(&self, _: &str) -> sales_pipeline::Result<Price> {
+    fn price(&self, _: &str, _: u32, ceiling: i64) -> sales_pipeline::Result<Price> {
         Ok(Price {
-            likely_micro: self.1,
-            max_micro: self.1,
+            likely_micro: ceiling,
+            max_micro: ceiling,
             free_left: None,
         })
     }
@@ -169,7 +179,7 @@ fn no_budget_means_no_call() {
         person("Owen Achterberg", Some("kestrelfoods.example"), vec![]),
     );
     let fake = Fake::doing(&["success"], found(), 4_000);
-    let error = run(&mut s, &Priced(&fake, CAP), "emails", bet).unwrap_err();
+    let error = run(&mut s, &Priced(&fake), "emails", bet).unwrap_err();
     assert_eq!(error.code, "budget_missing");
     assert_eq!(fake.log(), Vec::<Value>::new());
 }
@@ -179,14 +189,14 @@ fn a_cap_one_millionth_over_the_budget_is_refused() {
     let fake = Fake::doing(&["success"], found(), 4_000);
     let mut short = db();
     let bet = people(&mut short.s, CAP - 1, &["Owen Achterberg"]);
-    let error = run(&mut short.s, &Priced(&fake, CAP), "emails", bet).unwrap_err();
+    let error = run(&mut short.s, &Priced(&fake), "emails", bet).unwrap_err();
     assert_eq!(error.code, "budget_exceeded");
     assert_eq!(fake.log(), Vec::<Value>::new());
     assert_eq!(lookups(&short.s), vec![]);
 
     let mut exact = db();
     let bet = people(&mut exact.s, CAP, &["Owen Achterberg"]);
-    let report = run(&mut exact.s, &Priced(&fake, CAP), "emails", bet).unwrap();
+    let report = run(&mut exact.s, &Priced(&fake), "emails", bet).unwrap();
     assert_eq!((report.saved, report.charged_micro), (1, 4_000));
     assert_eq!(fake.calls().len(), 1);
     assert_eq!(emails(&exact.s), 1);
@@ -198,7 +208,7 @@ fn a_run_stops_when_the_next_cap_would_pass_the_budget() {
     let names = ["Owen Achterberg", "Ines Fabre", "Tom Okafor"];
     let bet = people(&mut s, 2 * CAP + CAP / 2, &names);
     let fake = Fake::doing(&["success"], found(), CAP);
-    let _ = run(&mut s, &Priced(&fake, CAP), "emails", bet);
+    let _ = run(&mut s, &Priced(&fake), "emails", bet);
     assert_eq!(fake.calls().len(), 2);
     assert_eq!(count(&s, "SELECT sum(charged_micro) FROM lookups"), 2 * CAP);
 }
@@ -210,7 +220,7 @@ fn a_timeout_and_retry_use_one_key_and_one_charge() {
     let fake = Fake::doing(&["timeout", "success"], found(), 4_000);
     // The runner may retry within one run or in the next one.
     for _ in 0..2 {
-        run(&mut s, &Priced(&fake, CAP), "emails", bet).unwrap();
+        run(&mut s, &Priced(&fake), "emails", bet).unwrap();
     }
     let calls = fake.calls();
     assert_eq!(calls.len(), 2);
@@ -225,7 +235,7 @@ fn a_timeout_and_retry_use_one_key_and_one_charge() {
     );
     assert_eq!(emails(&s), 1);
 
-    run(&mut s, &Priced(&fake, CAP), "emails", bet).unwrap();
+    run(&mut s, &Priced(&fake), "emails", bet).unwrap();
     assert_eq!(
         fake.calls().len(),
         2,
@@ -249,7 +259,7 @@ impl Treg for Crash<'_> {
         self.key.replace(key.into());
         panic!("simulated crash");
     }
-    fn price(&self, _: &str) -> sales_pipeline::Result<Price> {
+    fn price(&self, _: &str, _: u32, _: i64) -> sales_pipeline::Result<Price> {
         Ok(Price {
             likely_micro: CAP,
             max_micro: CAP,
@@ -282,7 +292,7 @@ fn a_crash_after_saving_the_intent_reuses_the_key() {
 
     let mut s = Store::open(&dir.path().join("pipeline.db")).unwrap();
     let fake = Fake::doing(&["success"], found(), 4_000);
-    run(&mut s, &Priced(&fake, CAP), "emails", bet).unwrap();
+    run(&mut s, &Priced(&fake), "emails", bet).unwrap();
     let calls = fake.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0]["key"].as_str().unwrap(), key.borrow().as_str());
@@ -306,7 +316,7 @@ fn a_held_lookup_does_not_stop_the_others() {
         {"if": "Slow Sample", "do": ["timeout"], "output": found(), "charged": 4_000},
         {"if": "", "do": ["success"], "output": found(), "charged": 4_000},
     ]}));
-    let report = run(&mut s, &Priced(&fake, CAP), "emails", bet).unwrap();
+    let report = run(&mut s, &Priced(&fake), "emails", bet).unwrap();
     assert_eq!(
         (report.saved, report.held, report.charged_micro),
         (2, 1, 8_000)
@@ -326,7 +336,7 @@ fn a_held_lookup_does_not_stop_the_others() {
         Ok(())
     })
     .unwrap();
-    let _ = run(&mut s, &Priced(&fake, CAP), "emails", bet);
+    let _ = run(&mut s, &Priced(&fake), "emails", bet);
     assert_eq!(fake.calls().len(), calls);
     assert!(lookups(&s).contains(&held[0]));
 }
@@ -337,7 +347,7 @@ fn a_missing_charge_is_held_and_not_free() {
     // Room for one cap, and for a second only if the first counted as free.
     let bet = people(&mut s, 2 * CAP - 1, &["Owen Achterberg", "Ines Fabre"]);
     let fake = Fake::doing(&["missing_charge"], found(), 0);
-    let _ = run(&mut s, &Priced(&fake, CAP), "emails", bet);
+    let _ = run(&mut s, &Priced(&fake), "emails", bet);
     assert_eq!(fake.calls().len(), 1);
     let saved = lookups(&s);
     assert_eq!(saved.len(), 1);
@@ -353,7 +363,7 @@ fn a_broken_answer_may_have_been_charged() {
         let Db { mut s, dir: _dir } = db();
         let bet = people(&mut s, 1_000_000, &["Owen Achterberg"]);
         let fake = Fake::doing(&[step], found(), 4_000);
-        let _ = run(&mut s, &Priced(&fake, CAP), "emails", bet);
+        let _ = run(&mut s, &Priced(&fake), "emails", bet);
         let saved = lookups(&s);
         assert_eq!(saved.len(), 1, "{step}");
         assert_eq!(
@@ -362,7 +372,7 @@ fn a_broken_answer_may_have_been_charged() {
             "{step}"
         );
         assert_eq!(emails(&s), 0, "{step}");
-        let _ = run(&mut s, &Priced(&fake, CAP), "emails", bet);
+        let _ = run(&mut s, &Priced(&fake), "emails", bet);
         for call in fake.calls() {
             assert_eq!(call["key"], json!(saved[0].key), "{step}");
         }
@@ -374,7 +384,7 @@ fn an_empty_answer_is_recorded_and_not_asked_again() {
     let Db { mut s, dir: _dir } = db();
     let bet = people(&mut s, 1_000_000, &["Owen Achterberg"]);
     let fake = Fake::doing(&["empty"], found(), 0);
-    let report = run(&mut s, &Priced(&fake, CAP), "emails", bet).unwrap();
+    let report = run(&mut s, &Priced(&fake), "emails", bet).unwrap();
     assert_eq!((report.saved, report.empty), (0, 1));
     let saved = lookups(&s);
     assert_eq!(
@@ -382,7 +392,7 @@ fn an_empty_answer_is_recorded_and_not_asked_again() {
         (LookupState::Empty, Some(0))
     );
     assert_eq!(emails(&s), 0);
-    run(&mut s, &Priced(&fake, CAP), "emails", bet).unwrap();
+    run(&mut s, &Priced(&fake), "emails", bet).unwrap();
     assert_eq!(fake.calls().len(), 1);
 }
 
@@ -402,7 +412,7 @@ fn only_valid_counts_as_verified() {
         // A provider may say `valid` and `catch_all` in one answer.
         let output = json!({"status": answer, "valid": true});
         let fake = Fake::doing(&["success"], output, 750);
-        run(&mut s, &Priced(&fake, CAP), "checks", bet).unwrap();
+        run(&mut s, &Priced(&fake), "checks", bet).unwrap();
         assert!(fake.calls()[0]["stdin"].as_str().unwrap().contains(address));
 
         let view = service::contact(&mut s, owen.person).unwrap();
@@ -425,7 +435,7 @@ fn nothing_is_spent_on_a_company_that_opted_out() {
     let ines = service::add_contact(&mut s, b, colleague).unwrap();
     service::opt_out(&mut s, ines.row.person_id, TODAY).unwrap();
     let fake = Fake::doing(&["success"], found(), 4_000);
-    let _ = run(&mut s, &Priced(&fake, CAP), "emails", bet);
+    let _ = run(&mut s, &Priced(&fake), "emails", bet);
     assert_eq!(fake.log(), Vec::<Value>::new());
 }
 
@@ -480,16 +490,149 @@ fn a_negative_charge_is_unknown_and_a_timeout_is_held() {
     assert!(start.elapsed() < Duration::from_secs(15));
 }
 
+/// A catalog entry with the fields the real one has.
+fn catalog(kind: &str, cost: Value) -> Value {
+    json!({"endpoint": {"id": "fixture", "kind": kind, "cost": cost}})
+}
+
 #[test]
-fn a_price_without_an_upper_limit_needs_a_person() {
-    let fake = Fake::new(json!({"catalog": {"endpoint": {
-        "id": "treg.people.email.verify", "kind": "routed",
-        "cost": {"type": "per_success", "value": 0.00075, "usd": 0.00075, "currency": "USD",
-                 "per": 1, "unit": "call", "varies": true},
-    }}}));
-    let error = fake.treg.price("treg.people.email.verify").unwrap_err();
+fn a_routed_call_is_capped_by_our_own_ceiling() {
+    let varies = json!({"type": "per_success", "value": 0.0, "usd": 0.0, "currency": "USD",
+        "per": 1, "unit": "call", "varies": true, "note": "a call is capped at $1"});
+    let listed = json!({"type": "per_success", "value": 0.004, "usd": 0.004, "currency": "USD",
+        "per": 1, "unit": "call"});
+    // A price of 0 that varies is not known, so it must not look free.
+    for (cost, likely) in [(varies.clone(), CAP), (listed, 4_000)] {
+        let fake = Fake::new(json!({"catalog": catalog("routed", cost)}));
+        let price = fake.treg.price("treg.people.search", 5, CAP).unwrap();
+        assert_eq!((price.likely_micro, price.max_micro), (likely, CAP));
+        assert_eq!(fake.calls().len(), 0);
+    }
+
+    let Db { mut s, dir: _dir } = db();
+    let bet = people(&mut s, CAP, &["Owen Achterberg"]);
+    let fake = Fake::new(json!({
+        "catalog": catalog("routed", varies),
+        "calls": [{"if": "", "do": ["success"], "output": found(), "charged": 4_000}],
+    }));
+    let report = run(&mut s, &fake.treg, "emails", bet).unwrap();
+    assert_eq!((report.saved, report.charged_micro), (1, 4_000));
+    assert_eq!(count(&s, "SELECT cap_micro FROM lookups"), CAP);
+    let calls = fake.calls();
+    assert_eq!(calls.len(), 1);
+    let sent = calls[0]["args"].as_array().unwrap().iter().find_map(|a| {
+        a.as_str()
+            .unwrap()
+            .strip_prefix("X-Treg-Route-Max-Cost:")
+            .map(|usd| usd.trim().parse::<f64>().unwrap())
+    });
+    assert_eq!(sent, Some(0.1));
+}
+
+#[test]
+fn a_direct_price_is_the_worst_case_or_needs_a_person() {
+    let rows = json!({"rows": {"param": "body.limit", "default": {"value": 10}, "max": 100}});
+    let per_result = json!({"type": "per_result", "value": 1, "usd": 0.001, "currency": "credit",
+        "per": 1, "unit": "record", "reserve": rows});
+    // 50 reviews are billed together, however few are asked for.
+    let block = json!({"type": "per_result", "value": 1.5, "usd": 0.0015, "currency": "credit",
+        "per": 50, "unit": "review", "reserve": rows});
+    let per_call = json!({"type": "per_call", "value": 2, "usd": 0.04, "currency": "credit",
+        "per": 1, "unit": "call"});
+    let free = json!({"type": "free", "value": 0, "usd": 0.0, "currency": "USD", "unit": "call"});
+    for (cost, worst) in [
+        (per_result, 5_000),
+        (block, 75_000),
+        (per_call, 40_000),
+        (free, 0),
+    ] {
+        let fake = Fake::new(json!({"catalog": catalog("data", cost)}));
+        let price = |ceiling| fake.treg.price("fixture", 5, ceiling);
+        assert_eq!(price(worst.max(1)).unwrap().max_micro, worst);
+        assert_eq!(price(CAP).unwrap().max_micro, worst, "not our ceiling");
+        if worst > 0 {
+            assert_eq!(price(worst - 1).unwrap_err().code, "needs_person");
+        }
+    }
+    for unknown in [
+        json!({"type": "per_success", "value": null, "currency": "credit", "per": 1, "unit": "page"}),
+        json!({"type": "per_success", "value": 0, "usd": 0.0, "per": 1, "unit": "call", "varies": true}),
+        // Nothing limits how many rows it returns.
+        json!({"type": "per_result", "value": 0.003, "usd": 0.003, "unit": "record"}),
+        Value::Null,
+    ] {
+        let fake = Fake::new(json!({"catalog": catalog("data", unknown.clone())}));
+        let error = fake.treg.price("fixture", 5, CAP).unwrap_err();
+        assert_eq!(error.code, "needs_person", "{unknown}");
+    }
+}
+
+#[test]
+fn a_direct_call_over_our_ceiling_is_never_made() {
+    let Db { mut s, dir: _dir } = db();
+    let bet = people(&mut s, 1_000_000, &["Owen Achterberg"]);
+    let cost = json!({"type": "per_call", "value": 0.100001, "usd": 0.100001, "currency": "USD",
+        "per": 1, "unit": "call"});
+    let fake = Fake::new(json!({
+        "catalog": catalog("data", cost),
+        "calls": [{"if": "", "do": ["success"], "output": found(), "charged": 4_000}],
+    }));
+    let error = run(&mut s, &fake.treg, "emails", bet).unwrap_err();
     assert_eq!(error.code, "needs_person");
-    assert_eq!(fake.calls().len(), 0);
+    // Reading the price starts the program, but no paid call may.
+    assert_eq!(fake.calls(), Vec::<Value>::new());
+    assert_eq!(lookups(&s), vec![]);
+}
+
+#[test]
+fn a_company_step_covers_only_this_bets_companies() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let first = running_bet(&mut s, a, "Orders", 1_000_000);
+    let second = running_bet(&mut s, a, "Invoices", 1_000_000);
+    let at = |name: &str, domain: &str| person(name, Some(domain), vec![]);
+    lead(&mut s, a, first, at("Owen Achterberg", "company0.example"));
+    lead(&mut s, a, second, at("Ines Fabre", "company1.example"));
+    let gone = lead(&mut s, a, first, at("Noel Quist", "company2.example"));
+    service::opt_out(&mut s, gone.person, TODAY).unwrap();
+    // In Contacts, but in no bet.
+    service::add_contact(&mut s, a, at("Tom Okafor", "company3.example")).unwrap();
+
+    let fake = Fake::new(json!({"calls": [
+        {"if": "Head of operations", "do": ["success"], "charged": 4_000, "output": {"companies": [
+            {"name": "Company One", "domain": "company1.example"},
+            {"name": "Company Nine", "domain": "company9.example"},
+        ]}},
+        {"if": "", "do": ["success"], "charged": 4_000, "output": {"people": [
+            {"full_name": "Lena Moss", "title": "Buyer", "linkedin_url": "https://profiles.example/lena"},
+        ]}},
+    ]}));
+    let asked = |s: &mut Store, bet: i64| {
+        let before = fake.calls().len();
+        run(s, &Priced(&fake), "people", bet).unwrap();
+        let mut domains: Vec<String> = fake.calls()[before..]
+            .iter()
+            .map(|c| {
+                let body: Value = serde_json::from_str(c["stdin"].as_str().unwrap()).unwrap();
+                body["company_domain"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        domains.sort();
+        domains
+    };
+    assert_eq!(asked(&mut s, first), ["company0.example"]);
+    let leads = "SELECT count(*) FROM leads l JOIN people p ON p.id=l.person_id
+        WHERE p.name='Lena Moss' AND l.status='not_ready' AND l.fit='maybe'";
+    assert_eq!(count(&s, leads), 1);
+
+    // Found for the first bet: one is new, and one was known only from the second bet.
+    run(&mut s, &Priced(&fake), "companies", first).unwrap();
+    assert_eq!(count(&s, "SELECT count(*) FROM companies"), 5);
+    assert_eq!(
+        asked(&mut s, first),
+        ["company1.example", "company9.example"]
+    );
+    assert_eq!(asked(&mut s, second), ["company1.example"]);
 }
 
 #[test]

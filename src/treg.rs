@@ -19,14 +19,18 @@ pub struct Reply {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Price {
+    /// Equals `max_micro` when the catalog does not say what a call usually costs.
     pub likely_micro: i64,
+    /// The cap for the call. Never more than the ceiling passed to `price`.
     pub max_micro: i64,
     pub free_left: Option<u32>,
 }
 
 pub trait Treg {
     fn call(&self, endpoint: &str, body: &Value, cap_micro: i64, idem_key: &str) -> Result<Reply>;
-    fn price(&self, endpoint: &str) -> Result<Price>;
+    /// The price of one call that returns up to `rows` rows. `ceiling_micro` is the step's
+    /// `max_usd`. A direct endpoint that could cost more, or does not say, is `needs_person`.
+    fn price(&self, endpoint: &str, rows: u32, ceiling_micro: i64) -> Result<Price>;
     /// The installed version, or why `treg` cannot be used.
     fn check(&self) -> Result<String>;
 }
@@ -49,7 +53,7 @@ impl Treg for TregCommand {
         todo!()
     }
 
-    fn price(&self, endpoint: &str) -> Result<Price> {
+    fn price(&self, endpoint: &str, rows: u32, ceiling_micro: i64) -> Result<Price> {
         todo!()
     }
 

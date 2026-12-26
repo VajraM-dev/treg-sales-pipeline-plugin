@@ -112,6 +112,8 @@ CREATE TABLE opportunities(id INTEGER PRIMARY KEY, profile_id INTEGER NOT NULL R
 CREATE TABLE companies(id INTEGER PRIMARY KEY, profile_id INTEGER NOT NULL REFERENCES profiles(id),
   name TEXT NOT NULL, domain TEXT, industry TEXT NOT NULL DEFAULT '', size TEXT NOT NULL DEFAULT '',
   city TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT '', UNIQUE(profile_id,domain)) STRICT;
+CREATE TABLE campaign_companies(campaign_id INTEGER NOT NULL REFERENCES campaigns(id),
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE, PRIMARY KEY(campaign_id,company_id)) STRICT;
 CREATE TABLE signals(id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
   fact TEXT NOT NULL, label TEXT NOT NULL, url TEXT NOT NULL, dated_on TEXT NOT NULL, checked_on TEXT NOT NULL,
   UNIQUE(company_id,url,fact)) STRICT;
@@ -206,7 +208,8 @@ pub fn suppression::hit(conn: &Connection, values: &[&str]) -> Result<bool>; // 
 // treg
 pub struct Reply { pub result: serde_json::Value, pub charged_micro: Option<i64>, pub call_id: String, pub http_status: u16 }
 pub trait Treg { fn call(&self, endpoint: &str, body: &Value, cap_micro: i64, idem_key: &str) -> Result<Reply>;
-  fn price(&self, endpoint: &str) -> Result<Price>; fn check(&self) -> Result<String>; }
+  fn price(&self, endpoint: &str, rows: u32, ceiling_micro: i64) -> Result<Price>; fn check(&self) -> Result<String>; }
+// max_micro is the cap for one call. likely_micro equals it when the usual cost is not known
 pub struct Price { pub likely_micro: i64, pub max_micro: i64, pub free_left: Option<u32> }
 pub struct TregCommand { pub program: PathBuf, pub timeout: Duration }      // implements Treg
 impl TregCommand { pub fn find(path: &OsStr) -> Result<TregCommand>; }     // path is the value of PATH
@@ -272,7 +275,9 @@ pub fn menu::choose(heading: &str, items: &[Item]) -> Result<Option<usize>>;
 - A reply sets Replied. "Not now" and "out of office" with a date set Snoozed. "Not interested" closes. "Opt-out" calls `opt_out`.
 - **Today order:** Replied; Waiting and due; then Ready. Ready is sorted by reason to talk now, fit yes before maybe, then newest signal, and is limited to `weekly_target / 5` rounded up.
 - Undo restores the lead and message from the newest undoable event. Opt-outs, bounces and deletions are not undoable.
-- Deleting a person also clears `result_json` and `request_json` on their lookups.
+- Deleting a person also clears `result_json` and `request_json` on every lookup that names them or their address, even one saved under a colleague or the company. The charge stays.
+- Consent recorded for an address, with its source and date, lifts both country blocks: "consent needed" and "unknown".
+- `use_in_bet` links the person's company to the bet in `campaign_companies`.
 
 ### Output and exit codes
 
@@ -316,18 +321,25 @@ The page polls `/api/state` every 2 seconds and reloads its data when `revision`
 
 ```json
 {"recipes":[{"id":"find_people","title":"Find people","steps":[
-  {"id":"people","endpoint":"treg.people.search","for_each":"company","max_calls":1,"rows":5,
+  {"id":"people","endpoint":"treg.people.search","for_each":"company","max_calls":1,"rows":5,"max_usd":"0.10",
    "body":{"title":"{bet.buyer}","company_domain":"{company.domain}","limit":5},
    "save":"person","list":"/output/people","map":{"name":"/full_name","role":"/title","url":"/linkedin_url"}}]}]}
 ```
 
 Field names above are examples. Task 12 records the real ones from the Treg catalog. `save` is one of `company`, `signal`, `person`, `email` or `email_check`.
 
-- `for_each` is `bet`, `company` or `person`. `person` means the people with a lead in this bet, except those whose fit is `no`. A step that saves `email` leaves out people who already have one. A step that saves `email_check` leaves out people with no unchecked address.
+- `for_each` is `bet`, `company` or `person`. `company` means the companies linked to this bet in `campaign_companies`, leaving out do-not-contact domains. A company that a step saves is linked to the bet, even when it was already known. `person` means the people with a lead in this bet, except those whose fit is `no`. A step that saves `email` leaves out people who already have one. A step that saves `email_check` leaves out people with no unchecked address.
+- A person that a step saves gets a Not ready lead in this bet, with fit `maybe`.
 - Body values may use `{bet.*}`, `{company.name}`, `{company.domain}`, `{person.name}` and `{person.email}`. A row with an empty value is skipped.
 - Paths are JSON pointers into `Reply.result`, which is the `result` object that `treg` prints. Without `list`, `map` reads that object itself.
+- For `company`, `map` may have `name`, `domain`, `industry`, `size`, `city` and `country`. For `person`: `name`, `role`, `city`, `country` and `url`, the source link. For `signal`: `fact`, `label`, `url` and `dated_on`.
 - For `email`, `map` has `email`. For `email_check`, `map` has `result`. An empty list or a null value there means the lookup is `empty`.
-- The cap for a call is `Price.max_micro`. A lookup whose charge is not known, for any reason, is `held`, so its cap stays reserved.
+- `max_usd` is required: our own ceiling for one call, as a decimal string. `rows` is the most rows one call can return, so it must equal the row limit in the body.
+- The cap for a call is `Price.max_micro`:
+  - **Routed** (`endpoint.kind` is `routed`): the cap is `max_usd`, or a lower maximum if the catalog has one in a number field. Text in `cost.note` is not used. The likely cost is `cost.usd`, up to the cap. When `cost.usd` is missing, or is 0 with `varies`, the likely cost is the cap.
+  - **Direct** (any other kind): the cap is the worst-case catalog price. `cost.usd` is the price of one `cost.unit`; `cost.value` may be in credits, so do not use it. For `free` it is 0. For `per_call` and `per_success` it is `usd` times `per`. For `per_result` it is `usd` times `rows` rounded up to a multiple of `per`, and `cost.reserve.rows` must exist, or the number of rows has no limit. A missing `per` is 1. Round up to a whole millionth, without floating-point error. Anything else, `varies`, a `table`, or a cap above `max_usd` returns `needs_person`.
+- `X-Treg-Route-Max-Cost` makes Treg refuse a call that would reserve more, across all providers it tries. It is checked before the call, so a provider could in rare cases still charge more. Record the real charge even when it is above the cap, and count it against the budget.
+- A lookup whose charge is not known, for any reason, is `held`, so its cap stays reserved.
 
 ---
 
@@ -402,8 +414,12 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 | store | Delete a person | no row or lookup JSON contains their name or address |
 | store | Second active lead at a company | `company_busy`; allowed once the first closes |
 | store | Database with `user_version` 99 | `newer_database`, file unchanged |
+| store | Person used in a bet | their company is linked to that bet once |
 | store | Undo after sent, status change and skip | lead and message identical to before |
 | treg | No budget | `budget_missing`, no process started |
+| treg | Routed endpoint, no maximum in the catalog | cap is `max_usd`; a price of 0 that varies is not shown as free |
+| treg | Direct endpoint, worst case over `max_usd` or not stated | `needs_person`, no call made |
+| treg | `for_each` company | only companies linked to this bet, without do-not-contact domains |
 | treg | Cap would pass the budget by one millionth | `budget_exceeded`, no process started |
 | treg | Timeout, then retry | same idempotency key; one charge recorded |
 | treg | Crash after intent saved, then restart | same key reused |
@@ -460,7 +476,7 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 - [ ] Run `treg --json call <endpoint> --method POST --data @- -H "X-Treg-Route-Max-Cost: <usd>" -H "Idempotency-Key: <key>"` with the body on standard input and a 120 second limit. Pass arguments directly, without a shell.
 - [ ] Read `_treg.http_status`, `_treg.call_id` and `_treg.charged_micro`. A missing or negative charge is `None`.
 - [ ] A timeout returns `lookup_held`. The runner may retry with the same key within 24 hours; after that it stays held for a person.
-- [ ] `price` reads `treg catalog get <endpoint> --json`. If no upper price is stated, return `needs_person`.
+- [ ] `price` reads `treg catalog get <endpoint> --json`. Apply the price rules in "Recipe file": a routed endpoint uses our ceiling, and a direct endpoint must state its worst case.
 - [ ] Unit tests cover parsing, using the Task 12 samples or inline JSON if they are not merged yet.
 - [ ] Gate: `cargo test --lib treg && cargo clippy -- -D warnings`
 
@@ -508,6 +524,7 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 
 - [ ] Use only `treg catalog search` and `treg catalog get`, which are free. **Never run `treg call`.**
 - [ ] Define `find_companies`, `find_reasons`, `find_people` and `find_emails`. Start from `treg.companies.search`, `blitzapi.jobs.search`, `getleadsio.companies.funding.feed`, `treg.companies.news`, `tomba.companies.tech_stack`, `treg.people.search`, `treg.people.email.find` and `treg.people.email.verify`. For `find_reasons`, also add one reviews, one ads and one company-posts source.
+- [ ] Give every step a `max_usd`, low but enough for its `rows`, and send the same row limit in the body. For a direct endpoint, set it from the worst-case price.
 - [ ] Copy the real input names, ranges and output fields. Order steps by free first, then price. Note any field the catalog does not document.
 - [ ] Write invented sample answers for success, no result, pending, a missing charge and a malformed reply.
 - [ ] Gate: `python -m json.tool data/recipes.json`
@@ -522,6 +539,7 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 - [ ] Implement every `service` function. Each change writes one event in the same transaction, with `before_json` when it can be undone.
 - [ ] `today` runs `sweep` on the profile's leads first.
 - [ ] Contacts filters: all, contacted, never contacted, not a fit, do not contact. Search covers name, role, company, industry, place and bet title. People never contacted and found over 12 months ago carry a `suggest_delete` flag.
+- [ ] `use_in_bet` also links the person's company to the bet, once.
 - [ ] Adding a contact checks do-not-contact entries first. A warning, not an error, is returned when another profile has an active lead at the same domain.
 - [ ] `mark_bounced` accepts only an address that belongs to the person. It blocks that address, never the domain, and sets the route to `invalid`. An active lead with no other usable route becomes Not ready.
 - [ ] Bets return counts and a state: "too early to judge" below 50 contacted, otherwise "enough to review". No percentages.
@@ -532,6 +550,8 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 **Model:** DeepSeek · **Files:** `src/recipes.rs` · **Opus reads the diff**
 
 - [ ] `estimate(recipe, bet, rows)` returns likely and maximum cost, using current prices.
+- [ ] `run` gets the price of every step before its first call. If any price needs a person, it stops there with nothing called or saved.
+- [ ] Link each saved company to the bet. `for_each` `company` uses only this bet's linked companies.
 - [ ] `run` checks the budget before each call: money spent, plus the caps of pending and held lookups, plus this cap, must not exceed the approved total.
 - [ ] Save the lookup as `pending` and commit before calling. The key is the SHA-256 of campaign, endpoint, body and, for signals, the date.
 - [ ] Save results and mark the lookup `done` in one transaction. Skip people and domains with a do-not-contact entry before spending on them.
@@ -550,7 +570,8 @@ The old layout is `<home>/registry.db` and `<home>/<profile>/<campaign>/{config.
 
 - [ ] Open old files read-only. Build a plan first and print the summary. Write only with `--yes` or a menu confirmation.
 - [ ] Import the salt and blocked keys first. Then profiles, bets (from offer and target), companies, people, addresses, signals, messages, history and lookups.
-- [ ] Join an `email` result to the person it was requested for, then a `verify` result by address. Save an address only when exactly one person matches.
+- [ ] Join an `email` result to the person it was requested for, then a `verify` result by address. Old results do not name the person, so an address is saved only when exactly one person at the company fits. Otherwise list it as unresolved and save it for nobody.
+- [ ] Link each imported company to its bet in `campaign_companies`.
 - [ ] Map statuses: researched, monitor, qualified, verified, drafted and archived become Not ready; ready stays Ready if nothing is missing; contacted becomes Waiting; replied stays; discovery held, opportunity and proposal become Meeting; won, lost and closed become Closed. An unknown status becomes Not ready, with a note in the summary.
 - [ ] Report music campaigns as "available in a later version". Do not import them.
 - [ ] Gate: `cargo test --test guard_import && cargo clippy -- -D warnings`

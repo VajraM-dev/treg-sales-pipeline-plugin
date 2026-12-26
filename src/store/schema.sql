@@ -18,6 +18,8 @@ CREATE TABLE opportunities(id INTEGER PRIMARY KEY, profile_id INTEGER NOT NULL R
 CREATE TABLE companies(id INTEGER PRIMARY KEY, profile_id INTEGER NOT NULL REFERENCES profiles(id),
   name TEXT NOT NULL, domain TEXT, industry TEXT NOT NULL DEFAULT '', size TEXT NOT NULL DEFAULT '',
   city TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT '', UNIQUE(profile_id,domain)) STRICT;
+CREATE TABLE campaign_companies(campaign_id INTEGER NOT NULL REFERENCES campaigns(id),
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE, PRIMARY KEY(campaign_id,company_id)) STRICT;
 CREATE TABLE signals(id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
   fact TEXT NOT NULL, label TEXT NOT NULL, url TEXT NOT NULL, dated_on TEXT NOT NULL, checked_on TEXT NOT NULL,
   UNIQUE(company_id,url,fact)) STRICT;

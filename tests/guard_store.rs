@@ -290,6 +290,22 @@ fn one_active_lead_per_company() {
 }
 
 #[test]
+fn using_someone_in_a_bet_links_their_company_once() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let bet = running_bet(&mut s, a, "Orders", 1_000_000);
+    let other = running_bet(&mut s, a, "Invoices", 1_000_000);
+    lead(&mut s, a, bet, verified("Ines Fabre", DOMAIN, INES));
+    lead(&mut s, a, bet, verified("Owen Achterberg", DOMAIN, OWEN));
+    let links = |s: &Store, bet: i64| {
+        let sql = "SELECT count(*) FROM campaign_companies l JOIN companies c ON c.id=l.company_id
+            WHERE c.domain='kestrelfoods.example' AND l.campaign_id=";
+        count(s, &format!("{sql}{bet}"))
+    };
+    assert_eq!((links(&s, bet), links(&s, other)), (1, 0));
+}
+
+#[test]
 fn a_newer_database_is_left_alone() {
     let dir = temp();
     let path = dir.path().join("pipeline.db");

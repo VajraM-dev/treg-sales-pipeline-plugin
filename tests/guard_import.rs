@@ -193,6 +193,7 @@ fn importing_twice_adds_nothing_and_changes_no_old_file() {
     assert_eq!(first.counts.people, 2);
     assert_eq!(first.counts.companies, 2);
     assert_eq!(count(&s, "SELECT count(*) FROM people"), 2);
+    assert_eq!(count(&s, "SELECT count(*) FROM campaign_companies"), 2);
     assert_eq!(count(&s, "SELECT sum(charged_micro) FROM lookups"), 500);
     let once = dump(s.read());
 
