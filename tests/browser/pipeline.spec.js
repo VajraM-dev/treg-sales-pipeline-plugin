@@ -611,3 +611,239 @@ test('undo refused shows the message from the server', async ({ page, app }) => 
   await toast(page).getByRole('button', { name: 'Undo' }).click();
   await expect(toast(page)).toContainText('Undo is blocked by a later opt-out.');
 });
+
+async function openHugoOutside(page) {
+  await nav(page, 'Contacts');
+  await page.getByRole('button', { name: 'Hugo Perrin' }).click();
+  const panel = page.getByRole('dialog', { name: 'Hugo Perrin' });
+  await panel.getByRole('button', { name: 'Open the message' }).click();
+  await expect(panel).toBeHidden();
+  await expect(heading(page)).toHaveText('Hugo Perrin');
+  await expect(page.locator('#today')).toContainText("Not on today's list");
+}
+
+test('outside Today: C, S, H and X act on the shown person and leave the outside view', async ({ page, context, app }) => {
+  app.db.contact.leads[0].has_message = true;
+  app.db.contact.leads[0].message = 'Saved message for Hugo.';
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, app);
+
+  await openHugoOutside(page);
+  await page.keyboard.press('c');
+  await expect(toast(page)).toContainText('Message copied');
+  expect((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n')).toBe('Saved message for Hugo.');
+  await expect(heading(page)).toHaveText('Ines Fabre');
+  await expect(page.locator('#today')).not.toContainText("Not on today's list");
+
+  await openHugoOutside(page);
+  await page.keyboard.press('s');
+  await expect.poll(() => posted(app, '/api/leads/11/sent')).toHaveLength(1);
+  expect(posted(app, '/api/leads/1/sent')).toHaveLength(0);
+  await expect(toast(page)).toContainText('Hugo Perrin marked as sent');
+  await expect(heading(page)).toHaveText('Ines Fabre');
+  await expect(page.locator('#today')).not.toContainText("Not on today's list");
+
+  await openHugoOutside(page);
+  await page.keyboard.press('h');
+  const snooze = page.getByRole('dialog', { name: 'Snooze: until when?' });
+  await snooze.getByLabel('Until when?').selectOption('week');
+  await snooze.getByRole('button', { name: 'Snooze' }).click();
+  await expect.poll(() => posted(app, '/api/leads/11/status').map(r => r.body)).toEqual([
+    { to: 'snoozed', detail: { type: 'snooze', until: '2027-01-19' } }
+  ]);
+  expect(posted(app, '/api/leads/1/status')).toHaveLength(0);
+  await expect(heading(page)).toHaveText('Ines Fabre');
+  await expect(page.locator('#today')).not.toContainText("Not on today's list");
+
+  await openHugoOutside(page);
+  await page.keyboard.press('x');
+  await expect.poll(() => posted(app, '/api/leads/11/skip')).toHaveLength(1);
+  expect(posted(app, '/api/leads/1/skip')).toHaveLength(0);
+  await expect(toast(page)).toContainText('Hugo Perrin skipped');
+  await expect(heading(page)).toHaveText('Ines Fabre');
+  await expect(page.locator('#today')).not.toContainText("Not on today's list");
+});
+
+test('outside Today: saving and Ask Claude use the shown person and leave the outside view', async ({ page, app }) => {
+  app.db.contact.leads[0].has_message = true;
+  app.db.contact.leads[0].message = 'Saved message for Hugo.';
+  await open(page, app);
+
+  await openHugoOutside(page);
+  await message(page).fill('Updated message for Hugo.');
+  await message(page).evaluate(node => node.blur());
+  await expect.poll(() => posted(app, '/api/leads/11/message').map(r => r.body)).toEqual([
+    { body: 'Updated message for Hugo.' }
+  ]);
+  expect(posted(app, '/api/leads/1/message')).toHaveLength(0);
+  await expect(toast(page)).toContainText('Message saved');
+  await expect(toast(page).getByRole('button', { name: 'Undo' })).toBeVisible();
+  await expect(heading(page)).toHaveText('Ines Fabre');
+  await expect(page.locator('#today')).not.toContainText("Not on today's list");
+
+  app.db.contact.leads[0].message = 'Updated message for Hugo.';
+  await openHugoOutside(page);
+  await page.getByRole('button', { name: 'Make it shorter' }).click();
+  await expect.poll(() => posted(app, '/api/requests').length).toBeGreaterThan(0);
+  const ask = posted(app, '/api/requests').at(-1).body;
+  expect(ask).toMatchObject({ action: 'shorten', person_id: 11 });
+  expect(posted(app, '/api/requests').at(-1).body.person_id).not.toBe(1);
+  await expect(heading(page)).toHaveText('Ines Fabre');
+  await expect(page.locator('#today')).not.toContainText("Not on today's list");
+});
+
+test('a lead without a saved message has a placeholder and saves before copy with its footer and checks', async ({ page, context, app }) => {
+  const owen = app.db.today.followups[0];
+  const footer = owen.message.footer.slice();
+  owen.message = null;
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, app);
+  await page.keyboard.press('j');
+  await expect(heading(page)).toHaveText('Owen Achterberg');
+  const box = message(page);
+  await expect(box).toHaveText('');
+  await expect(box).toHaveAttribute('data-placeholder', 'Write a message, or ask Claude');
+  await box.click();
+  await page.keyboard.type('A fresh follow-up.');
+  await page.getByRole('button', { name: 'Copy message' }).click();
+  await expect.poll(() => posted(app, '/api/leads/2/message').map(r => r.body)).toEqual([
+    { body: 'A fresh follow-up.' }
+  ]);
+  await expect(toast(page)).toContainText('Message copied');
+  const copied = (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n');
+  expect(copied).toBe('A fresh follow-up.\n\n' + footer.join('\n'));
+  await expect(page.locator('#today .paper')).toContainText(footer[0]);
+  await expect(page.locator('#today .paper')).toContainText('Check before you send');
+  await expect(page.locator('#today .paper')).toContainText('Guidance, not legal advice.');
+});
+
+test('a lead without a saved message saves before I sent it', async ({ page, app }) => {
+  app.db.today.followups[0].message = null;
+  await open(page, app);
+  await page.keyboard.press('j');
+  await expect(heading(page)).toHaveText('Owen Achterberg');
+  await message(page).click();
+  await page.keyboard.type('Send this follow-up.');
+  await page.getByRole('button', { name: 'I sent it' }).click();
+  await expect.poll(() => posted(app, '/api/leads/2/sent')).toHaveLength(1);
+  expect(posted(app, '/api/leads/2/message').map(r => r.body)).toEqual([{ body: 'Send this follow-up.' }]);
+  const paths = app.requests.filter(r => r.path.startsWith('/api/leads/2/')).map(r => r.path);
+  expect(paths.indexOf('/api/leads/2/message')).toBeLessThan(paths.indexOf('/api/leads/2/sent'));
+  await expect(toast(page)).toContainText('Owen Achterberg marked as sent');
+});
+
+test('Use in another bet offers no Undo', async ({ page, app }) => {
+  await open(page, app);
+  await nav(page, 'Contacts');
+  await page.getByRole('button', { name: 'Hugo Perrin' }).click();
+  const panel = page.getByRole('dialog', { name: 'Hugo Perrin' });
+  await panel.getByRole('button', { name: 'Use in another bet' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Use Hugo Perrin in a bet' });
+  await dialog.getByRole('button', { name: 'Add to bet' }).click();
+  await expect.poll(() => posted(app, '/api/contacts/11/bet')).toHaveLength(1);
+  await expect(toast(page)).toContainText('Hugo Perrin added to');
+  await expect(toast(page).getByRole('button', { name: 'Undo' })).toHaveCount(0);
+});
+
+test('contact panel reply, call and snooze use the active lead and name its bet', async ({ page, app }) => {
+  app.db.contact.leads[0].status = 'closed';
+  app.db.contact.leads[1].status = 'waiting';
+  await open(page, app);
+  await nav(page, 'Contacts');
+  await page.getByRole('button', { name: 'Hugo Perrin' }).click();
+  const panel = page.getByRole('dialog', { name: 'Hugo Perrin' });
+
+  await panel.getByRole('button', { name: 'Log a reply or call' }).click();
+  let dialog = page.getByRole('dialog', { name: /Log a reply.*Manufacturers planning stock in spreadsheets/ });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel('What they said').fill('Sounds good');
+  await dialog.getByRole('button', { name: 'Save reply' }).click();
+  await expect.poll(() => posted(app, '/api/leads/15/status').map(r => r.body)).toEqual([
+    { to: 'replied', detail: { type: 'reply', kind: 'interested', text: 'Sounds good', until: null } }
+  ]);
+
+  await panel.getByRole('button', { name: 'Log a reply or call' }).click();
+  dialog = page.getByRole('dialog', { name: /Log a reply.*Manufacturers planning stock in spreadsheets/ });
+  await dialog.getByLabel('They replied').selectOption('meeting');
+  await dialog.getByLabel('Call date (optional)').fill('2027-01-20');
+  await dialog.getByRole('button', { name: 'Save reply' }).click();
+  await expect.poll(() => posted(app, '/api/leads/15/status').map(r => r.body)).toEqual([
+    { to: 'replied', detail: { type: 'reply', kind: 'interested', text: 'Sounds good', until: null } },
+    { to: 'meeting', detail: { type: 'meeting', on: '2027-01-20' } }
+  ]);
+
+  await panel.getByRole('button', { name: 'Snooze' }).click();
+  dialog = page.getByRole('dialog', { name: /Snooze.*Manufacturers planning stock in spreadsheets/ });
+  await dialog.getByLabel('Until when?').selectOption('week');
+  await dialog.getByRole('button', { name: 'Snooze' }).click();
+  await expect.poll(() => posted(app, '/api/leads/15/status').map(r => r.body)).toEqual([
+    { to: 'replied', detail: { type: 'reply', kind: 'interested', text: 'Sounds good', until: null } },
+    { to: 'meeting', detail: { type: 'meeting', on: '2027-01-20' } },
+    { to: 'snoozed', detail: { type: 'snooze', until: '2027-01-19' } }
+  ]);
+  expect(posted(app, '/api/leads/11/status')).toHaveLength(0);
+});
+
+test('a new state.today reloads the page after editing ends, not while typing', async ({ page, app }) => {
+  await open(page, app);
+  await expect(page.locator('#today .rail p')).toHaveText('Tuesday 12 January');
+  await message(page).fill('Still writing');
+  app.db.state.today = '2027-01-13';
+  app.db.today.date = '2027-01-13';
+  app.db.today.replies[0].name = 'Wednesday Person';
+  await page.waitForTimeout(2800);
+  await expect(heading(page)).toHaveText('Ines Fabre');
+  await expect(page.locator('#today .rail p')).toHaveText('Tuesday 12 January');
+  await expect(message(page)).toHaveText('Still writing');
+  await page.locator('#today .rail h1').click();
+  await expect(heading(page)).toHaveText('Wednesday Person');
+  await expect(page.locator('#today .rail p')).toHaveText('Wednesday 13 January');
+});
+
+test('Why now says No recent signal and shows an old signal under Earlier signal with its date', async ({ page, app }) => {
+  const lead = app.db.today.replies[0];
+  lead.reason_now = false;
+  lead.signal.dated_on = '2026-09-01';
+  await open(page, app);
+  const fact = page.locator('#today .fact');
+  await expect(fact).toContainText('No recent signal');
+  await expect(fact).toContainText('Earlier signal');
+  await expect(fact).toContainText(lead.signal.fact);
+  await expect(fact).toContainText('1 Sep');
+});
+
+test('Check before you send says guidance is not legal advice', async ({ page, app }) => {
+  await open(page, app);
+  await page.keyboard.press('j');
+  await expect(heading(page)).toHaveText('Owen Achterberg');
+  const checks = page.locator('#today .check-foot');
+  await expect(checks).toContainText('Check before you send');
+  await expect(checks.getByText('Guidance, not legal advice.', { exact: true })).toBeVisible();
+});
+
+test('a missing text of waiting for a colleague is shown like the other reasons', async ({ page, app }) => {
+  const missing = 'Waiting for Petra Nyman at the same company';
+  app.db.today.followups[0].missing = missing;
+  app.db.board.cards.find(c => c.lead_id === 2).missing = missing;
+  await open(page, app);
+  await page.keyboard.press('j');
+  await expect(heading(page)).toHaveText('Owen Achterberg');
+  await expect(page.locator('#message-block-reason')).toHaveText(missing);
+  await expect(page.locator('#today .paper')).toContainText(missing);
+  await nav(page, 'Pipeline');
+  await expect(card(page, 'Owen Achterberg')).toContainText(missing);
+});
+
+test('after a 401, switching the profile keeps unsaved text', async ({ page, app }) => {
+  await open(page, app);
+  await message(page).fill('Unsaved text that must stay.');
+  await page.route('**/api/**', route => route.fulfill({
+    status: 401,
+    contentType: 'application/json',
+    body: JSON.stringify({ ok: false, data: null, error: { code: 'usage', message: 'No.' }, next: [] })
+  }));
+  await signedOut(page);
+  await page.locator('#prof').selectOption('2');
+  await expect(message(page)).toHaveText('Unsaved text that must stay.');
+  await expect(page.locator('#notice')).toHaveText('Open the dashboard with: pipeline open');
+});

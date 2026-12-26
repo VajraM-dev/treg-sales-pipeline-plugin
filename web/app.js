@@ -32,6 +32,7 @@ function clear(node) {
 }
 
 const STATUS_VALUES = ['not_ready', 'ready', 'waiting', 'replied', 'meeting', 'snoozed', 'closed'];
+const ACTIVE_STATUSES = ['ready', 'waiting', 'replied', 'meeting', 'snoozed'];
 const STATUS_LABELS = {
   not_ready: 'Not ready',
   ready: 'Ready',
@@ -74,14 +75,12 @@ const REQUEST_LABELS = {
 const SHOWN_REQUESTS_KEY = 'pipeline.request-results-shown';
 
 const S = {
-  fixtures: new URLSearchParams(location.search).has('fixtures'),
   state: null,
   today: null,
   board: null,
   bets: null,
   contacts: null,
   contact: null,
-  contactCache: {},
   page: 'today',
   selected: null,
   selectedIndex: 0,
@@ -89,7 +88,6 @@ const S = {
   contactsQuery: { q: '', filter: 'all', page: 1 },
   loading: true,
   error: null,
-  undoStack: [],
   editing: false,
   pollBusy: false,
   disconnected: false,
@@ -141,7 +139,7 @@ function updateRequestsBox() {
   if (!letter) return;
   const old = $('.reqs', letter);
   if (old) old.remove();
-  const lead = S.externalLead || todayLeadById(S.selected);
+  const lead = shownLead();
   if (!lead) return;
   const box = personRequestsNode(lead);
   if (box) letter.append(box);
@@ -397,12 +395,6 @@ function insertPlainText(target, raw) {
   selection.addRange(after);
 }
 
-async function fixtureJson(name) {
-  const res = await fetch(`fixtures/${name}.json`, { credentials: 'same-origin' });
-  if (!res.ok) throw new Error(`Could not load ${name} (${res.status})`);
-  return res.json();
-}
-
 function authHeaders() {
   return { 'X-Pipeline': '1', 'X-Pipeline-Token': sessionStorage.getItem('pipeline-token') || '' };
 }
@@ -448,51 +440,6 @@ async function api(method, path, body) {
     throw new Error(message);
   }
   return payload.data;
-}
-
-function snapshot() {
-  return JSON.parse(JSON.stringify({
-    state: S.state,
-    today: S.today,
-    board: S.board,
-    bets: S.bets,
-    contacts: S.contacts,
-    contact: S.contact,
-    contactCache: S.contactCache,
-    selected: S.selected,
-    selectedIndex: S.selectedIndex,
-    externalLead: S.externalLead,
-    contactsQuery: S.contactsQuery
-  }));
-}
-
-function pushUndo() {
-  S.undoStack.push(snapshot());
-  if (S.undoStack.length > 20) S.undoStack.shift();
-}
-
-function restoreUndo() {
-  const snap = S.undoStack.pop();
-  if (!snap) return false;
-  const copy = JSON.parse(JSON.stringify(snap));
-  Object.assign(S, copy);
-  S.loading = false;
-  S.error = null;
-  renderHeader();
-  renderNotice();
-  renderCurrentPage();
-  if ($('#dr').open && S.contact) renderContactPanel(S.contact);
-  return true;
-}
-
-function afterFixtureMutation() {
-  renderHeader();
-  renderCurrentPage();
-  if ($('#dr').open && S.contact) {
-    const cached = S.contactCache[S.contact.person_id] || S.contact;
-    S.contact = cached;
-    renderContactPanel(cached);
-  }
 }
 
 function renderHeader() {
@@ -604,14 +551,63 @@ function todayEntries() {
   return out;
 }
 
-function todayLeadById(id) {
-  const entry = todayEntries().find(x => x.lead.lead_id === Number(id));
+function shownLead() {
+  if (S.externalLead) return S.externalLead;
+  const entries = todayEntries();
+  const entry = entries.find(x => x.lead.lead_id === S.selected) || entries[0];
   return entry ? entry.lead : null;
 }
 
 function todayLeadForPerson(personId) {
   const entry = todayEntries().find(x => x.lead.person_id === personId && x.lead.message);
   return entry ? entry.lead : null;
+}
+
+function isLoadedLead(lead) {
+  if (!lead) return false;
+  if (S.externalLead === lead) return true;
+  if (!S.today) return false;
+  for (const key of ['replies', 'followups', 'first_messages']) {
+    if ((S.today[key] || []).includes(lead)) return true;
+  }
+  return false;
+}
+
+function rememberLead(fresh, current) {
+  if (!fresh || !fresh.lead_id) return current || null;
+  const dest = current && current.lead_id === fresh.lead_id ? current : fresh;
+  if (dest !== fresh) Object.assign(dest, fresh);
+  if (S.externalLead && S.externalLead.lead_id === fresh.lead_id) S.externalLead = dest;
+  if (S.today) {
+    for (const key of ['replies', 'followups', 'first_messages']) {
+      const list = S.today[key];
+      if (!Array.isArray(list)) continue;
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].lead_id === fresh.lead_id && list[i] !== dest) list[i] = dest;
+      }
+    }
+  }
+  return dest;
+}
+
+function viewNeedsRefresh(before, after) {
+  if (!before || !after) return true;
+  const pick = lead => [
+    lead.status,
+    lead.missing,
+    lead.email,
+    lead.message ? lead.message.kind : null,
+    lead.message ? lead.message.fact_text : null,
+    lead.message ? lead.message.footer : null,
+    lead.checks || []
+  ];
+  return JSON.stringify(pick(before)) !== JSON.stringify(pick(after));
+}
+
+function leaveExternalView() {
+  if (!S.externalLead) return;
+  S.externalLead = null;
+  if (S.page === 'today') renderToday();
 }
 
 function renderToday() {
@@ -661,7 +657,8 @@ function renderToday() {
   }
 
   if (S.externalLead) {
-    renderTodayDetail(det, S.externalLead, true);
+    const current = shownLead();
+    if (current) renderTodayDetail(det, current, true);
     return;
   }
 
@@ -673,8 +670,8 @@ function renderToday() {
     return;
   }
 
-  const selectedEntry = entries.find(e => e.lead.lead_id === S.selected) || entries[0];
-  renderTodayDetail(det, selectedEntry.lead);
+  const current = shownLead();
+  if (current) renderTodayDetail(det, current);
 }
 
 function renderTodayDetail(det, lead, external) {
@@ -707,8 +704,10 @@ function renderTodayDetail(det, lead, external) {
   statusSelect.value = lead.status;
   statusSelect.addEventListener('change', () => {
     const to = statusSelect.value;
-    const old = lead.status;
-    startStatusChange(lead, to, () => { statusSelect.value = old; });
+    const current = shownLead();
+    if (!current) return;
+    const old = current.status;
+    startStatusChange(current, to, () => { statusSelect.value = old; });
   });
   head.append(title, el('label', { class: 'sel' }, 'Status', statusSelect));
 
@@ -750,29 +749,41 @@ function renderTodayDetail(det, lead, external) {
       insertPlainText(body, text);
     });
   }
+  if (!msg) {
+    body.setAttribute('data-placeholder', 'Write a message, or ask Claude');
+    body.setAttribute('placeholder', 'Write a message, or ask Claude');
+  }
   if (msg) appendHighlighted(body, msg.body || '', msg.fact_text || '');
   body.addEventListener('focus', () => { S.editing = true; });
   body.addEventListener('blur', () => {
     S.editing = false;
-    if (!msg) return;
     const text = messageText(body);
-    if (text === msg.body) return;
-    if (S.fixtures) {
-      pushUndo();
-      msg.body = text;
-      lead.message.body = text;
+    const currentMsg = lead.message;
+    if ((currentMsg && text === currentMsg.body) || (!currentMsg && text === '')) {
+      schedulePendingReloadCheck();
       return;
     }
+    const wasExternal = Boolean(S.externalLead && S.externalLead.lead_id === lead.lead_id);
     const saving = (async () => {
       try {
-        await api('POST', `/api/leads/${lead.lead_id}/message`, { body: text });
-        msg.body = text;
-        lead.message.body = text;
+        const fresh = await api('POST', `/api/leads/${lead.lead_id}/message`, { body: text });
+        if (!isLoadedLead(lead)) return null;
+        const needsRender = viewNeedsRefresh(lead, fresh);
+        const updated = rememberLead(fresh, lead);
+        lastChangedLead = lead.lead_id;
+        if (needsRender && S.page === 'today' && shownLead() && shownLead().lead_id === updated.lead_id) renderToday();
+        if (wasExternal && S.externalLead && S.externalLead.lead_id === updated.lead_id && activeActions === 0) leaveExternalView();
+        toast('Message saved.', [], undoLast);
+        return updated;
       } catch (e) {
         toast(e.message);
+        return null;
+      } finally {
+        schedulePendingReloadCheck();
       }
     })();
     body._saving = saving;
+    schedulePendingReloadCheck();
   });
   paper.append(body);
   if (blockReason) {
@@ -785,7 +796,11 @@ function renderTodayDetail(det, lead, external) {
   if (checks.length) {
     const list = el('ul', {});
     for (const check of checks) list.append(el('li', {}, check));
-    paper.append(el('div', { class: 'foot' }, el('b', {}, 'Check before you send'), list));
+    paper.append(el('div', { class: 'foot check-foot' },
+      el('b', {}, 'Check before you send'),
+      list,
+      el('p', { class: 'legal-note' }, 'Guidance, not legal advice.')
+    ));
   }
   letter.append(paper);
 
@@ -795,13 +810,28 @@ function renderTodayDetail(det, lead, external) {
     ['another_angle', 'Try another angle'],
     ['find_more', 'Find more like this']
   ];
+  const askShown = (payload) => {
+    const current = shownLead();
+    if (!current) return;
+    const wasExternal = Boolean(S.externalLead && S.externalLead.lead_id === current.lead_id);
+    askClaude({
+      action: payload.action,
+      personId: current.person_id,
+      campaignId: current.campaign_id,
+      name: current.name,
+      label: payload.label,
+      text: payload.text || ''
+    }).then(ok => {
+      if (ok && wasExternal) leaveExternalView();
+    });
+  };
   for (const pair of fixed) {
     const action = pair[0];
     const label = pair[1];
     ask.append(el('button', {
       type: 'button',
       class: 'btn',
-      onclick: () => askClaude({ action, personId: lead.person_id, campaignId: lead.campaign_id, name: lead.name, label })
+      onclick: () => askShown({ action, label })
     }, label));
   }
   const askInput = el('input', {
@@ -816,7 +846,7 @@ function renderTodayDetail(det, lead, external) {
     const text = askInput.value.trim();
     if (!text) return;
     askInput.value = '';
-    askClaude({ action: 'custom', personId: lead.person_id, campaignId: lead.campaign_id, name: lead.name, label: text, text });
+    askShown({ action: 'custom', label: text, text });
   });
   ask.append(askForm);
   letter.append(ask);
@@ -826,14 +856,23 @@ function renderTodayDetail(det, lead, external) {
 
   const side = el('aside', { class: 'side' });
   const fact = el('section', { class: 'fact' }, el('h2', {}, 'Why now'));
-  if (lead.signal) {
-    fact.append(el('p', {}, lead.signal.fact));
-    fact.append(el('div', {}, safeLink(lead.signal.url, lead.signal.label)));
-    const checked = lead.signal.checked_on === dateTodayForDisplay() ? 'checked today' : `checked ${fmtShortDate(lead.signal.checked_on)}`;
-    fact.append(el('small', {}, `Dated ${fmtShortDate(lead.signal.dated_on)}, ${checked}`));
+  const signal = lead.signal;
+  const showSignal = (item) => {
+    fact.append(el('p', {}, item.fact));
+    fact.append(el('div', {}, safeLink(item.url, item.label)));
+    const checked = item.checked_on === dateTodayForDisplay() ? 'checked today' : `checked ${fmtShortDate(item.checked_on)}`;
+    fact.append(el('small', {}, `Dated ${fmtShortDate(item.dated_on)}, ${checked}`));
+  };
+  if (signal && lead.reason_now) {
+    showSignal(signal);
   } else {
-    fact.append(el('p', {}, 'No dated reason to talk now yet.'));
-    fact.append(el('small', {}, 'Checked today'));
+    fact.append(el('p', {}, 'No recent signal'));
+    if (signal) {
+      fact.append(el('h3', {}, 'Earlier signal'));
+      showSignal(signal);
+    } else {
+      fact.append(el('small', {}, 'Checked today'));
+    }
   }
   side.append(fact);
   side.append(el('section', {}, el('h2', {}, 'Why this person'), el('p', {}, lead.why_person || 'Not recorded yet.')));
@@ -851,16 +890,28 @@ function renderTodayDetail(det, lead, external) {
   const sentBtn = el('button', { type: 'button', class: 'btn', id: 'bs' }, 'I sent it', el('kbd', {}, 'S'));
   const snoozeBtn = el('button', { type: 'button', class: 'btn', id: 'bh' }, 'Snooze', el('kbd', {}, 'H'));
   const skipBtn = el('button', { type: 'button', class: 'btn t', id: 'bx' }, 'Skip today', el('kbd', {}, 'X'));
-  copyBtn.addEventListener('click', () => copyMessage(lead));
-  sentBtn.addEventListener('click', () => markSent(lead));
+  copyBtn.addEventListener('click', () => {
+    const current = shownLead();
+    if (current) copyMessage(current);
+  });
+  sentBtn.addEventListener('click', () => {
+    const current = shownLead();
+    if (current) markSent(current);
+  });
   if (blockReason) {
     copyBtn.setAttribute('aria-disabled', 'true');
     copyBtn.setAttribute('aria-describedby', 'message-block-reason');
     sentBtn.setAttribute('aria-disabled', 'true');
     sentBtn.setAttribute('aria-describedby', 'message-block-reason');
   }
-  snoozeBtn.addEventListener('click', () => openSnoozeDialog(lead));
-  skipBtn.addEventListener('click', () => skipLead(lead));
+  snoozeBtn.addEventListener('click', () => {
+    const current = shownLead();
+    if (current) openSnoozeDialog(current);
+  });
+  skipBtn.addEventListener('click', () => {
+    const current = shownLead();
+    if (current) skipLead(current);
+  });
   acts.append(copyBtn, sentBtn, snoozeBtn, skipBtn, el('p', {}, 'J and K move between people'));
 
   det.append(head, letter, side, acts);
@@ -920,6 +971,7 @@ function renderBoard() {
 
 let dragLeadId = null;
 let lastChangedLead = null;
+let activeActions = 0;
 
 function boardCard(card) {
   const days = Math.max(0, daysBetween(card.status_since, todayStr()));
@@ -1003,62 +1055,24 @@ function startStatusChange(lead, to, onCancel, fromBoard) {
   }
 }
 
-function fixtureRemoveLeadFromToday(leadId) {
-  if (!S.today) return;
-  for (const key of ['replies', 'followups', 'first_messages']) {
-    S.today[key] = (S.today[key] || []).filter(l => l.lead_id !== leadId);
-  }
-}
-
-function fixtureApplyLeadStatus(lead, to, detail) {
-  const personId = lead.person_id;
-  fixtureRemoveLeadFromToday(lead.lead_id);
-  if (S.board && S.board.cards) {
-    const card = S.board.cards.find(c => c.lead_id === lead.lead_id);
-    if (card) card.status = to;
-  }
-  let newState = null;
-  if (detail && detail.type === 'reply' && detail.kind === 'opt_out') newState = 'do_not_contact';
-  else if (to === 'meeting' || to === 'replied' || to === 'waiting' || to === 'snoozed' || to === 'closed' || to === 'not_ready' || to === 'ready') newState = to;
-  if (newState && personId !== null && personId !== undefined) {
-    if (S.contacts && S.contacts.people) {
-      const row = S.contacts.people.find(p => p.person_id === personId);
-      if (row) row.state = newState;
-    }
-    const applyToContact = (c) => {
-      if (!c || c.person_id !== personId) return;
-      c.state = newState;
-      if (newState === 'do_not_contact') c.opted_out_on = todayStr();
-      for (const l of c.leads || []) {
-        if (l.lead_id === lead.lead_id) l.status = newState === 'do_not_contact' ? 'closed' : to;
-      }
-    };
-    applyToContact(S.contactCache[personId]);
-    applyToContact(S.contact);
-  }
-}
-
 async function applyStatusChange(lead, to, detail) {
   const undoable = !(detail && detail.type === 'reply' && detail.kind === 'opt_out');
   const label = statusLabel(to);
+  const wasExternal = Boolean(S.externalLead && S.externalLead.lead_id === lead.lead_id);
   lastChangedLead = lead.lead_id;
-  if (S.fixtures) {
-    if (undoable) pushUndo();
-    fixtureApplyLeadStatus(lead, to, detail);
-    afterFixtureMutation();
-    if (undoable) toast(`${lead.name} moved to ${label}.`, [], undoLast);
-    else toast(`${lead.name} moved to ${label}. They will not be contacted again.`);
-    return true;
-  }
+  activeActions += 1;
   try {
     await api('POST', `/api/leads/${lead.lead_id}/status`, { to, detail });
     await refreshAfterChange();
+    if (wasExternal) leaveExternalView();
     if (undoable) toast(`${lead.name} moved to ${label}.`, [], undoLast);
     else toast(`${lead.name} moved to ${label}. They will not be contacted again.`);
     return true;
   } catch (e) {
     toast(e.message);
     return false;
+  } finally {
+    activeActions -= 1;
   }
 }
 
@@ -1199,22 +1213,6 @@ async function performStartBet(bet, amount) {
     toast(cents === null ? 'Enter a budget in US dollars, like 3 or 3.00.' : 'The budget must be more than 0.');
     return false;
   }
-  if (S.fixtures) {
-    bet.state = 'running';
-    const approved = cents * 10000;
-    const charged = bet.budget ? bet.budget.charged_micro : 0;
-    const reserved = bet.budget ? bet.budget.reserved_micro : 0;
-    bet.budget = {
-      campaign_id: bet.campaign_id,
-      approved_micro: approved,
-      charged_micro: charged,
-      reserved_micro: reserved,
-      left_micro: approved - charged - reserved
-    };
-    renderCurrentPage();
-    toast(`Approved, up to ${formatUsd(approved)}. ${bet.title} is running.`);
-    return true;
-  }
   try {
     await api('POST', `/api/bets/${bet.campaign_id}/start`, { budget_usd: amount });
     await refreshAfterChange();
@@ -1227,12 +1225,6 @@ async function performStartBet(bet, amount) {
 }
 
 async function stopBet(bet) {
-  if (S.fixtures) {
-    bet.state = 'stopped';
-    renderCurrentPage();
-    toast(`${bet.title} stopped.`);
-    return;
-  }
   try {
     await api('POST', `/api/bets/${bet.campaign_id}/stop`);
     await refreshAfterChange();
@@ -1243,27 +1235,7 @@ async function stopBet(bet) {
 }
 
 function currentContactsView() {
-  if (!S.fixtures) return S.contacts;
-  const all = (S.contacts && S.contacts.people) || [];
-  const q = S.contactsQuery.q.trim().toLowerCase();
-  const filter = S.contactsQuery.filter;
-  const filtered = all.filter(c => {
-    let okFilter = true;
-    if (filter === 'contacted') okFilter = Boolean(c.last_contact);
-    else if (filter === 'never_contacted') okFilter = !c.last_contact;
-    else if (filter === 'not_a_fit') okFilter = c.state === 'not_a_fit';
-    else if (filter === 'do_not_contact') okFilter = c.state === 'do_not_contact';
-    if (!okFilter) return false;
-    if (!q) return true;
-    const hay = [c.name, c.role, c.company, c.industry, c.city, c.country, ...(c.bets || [])].join(' ').toLowerCase();
-    return hay.includes(q);
-  });
-  const perPage = 50;
-  const pages = Math.max(1, Math.ceil(filtered.length / perPage));
-  const page = Math.min(Math.max(1, S.contactsQuery.page), pages);
-  S.contactsQuery.page = page;
-  const people = filtered.slice((page - 1) * perPage, page * perPage);
-  return { people, page, pages, matching: filtered.length, total: all.length };
+  return S.contacts;
 }
 
 function renderContacts() {
@@ -1316,44 +1288,11 @@ function renderContacts() {
   }
 }
 
-async function fixtureContact(id) {
-  const num = Number(id);
-  if (S.contactCache[num]) return JSON.parse(JSON.stringify(S.contactCache[num]));
-  try {
-    const base = await fixtureJson('contact');
-    if (base.person_id === num) {
-      S.contactCache[num] = base;
-      return JSON.parse(JSON.stringify(base));
-    }
-  } catch (e) {
-    // Fall through to the row we already know about.
-  }
-  if (!S.contacts) S.contacts = await fixtureJson('contacts');
-  const row = ((S.contacts && S.contacts.people) || []).find(p => p.person_id === num);
-  if (!row) throw new Error('Contact not found.');
-  const contact = Object.assign(JSON.parse(JSON.stringify(row)), {
-    domain: null,
-    fit: null,
-    fit_reason: '',
-    routes: [],
-    signals: [],
-    source_label: '',
-    source_url: '',
-    found_on: '',
-    opted_out_on: null,
-    warning: null,
-    leads: [],
-    history: []
-  });
-  S.contactCache[num] = contact;
-  return JSON.parse(JSON.stringify(contact));
-}
-
 async function openContact(id) {
   const seq = (loadSeq.contact = (loadSeq.contact || 0) + 1);
   let contact;
   try {
-    contact = S.fixtures ? await fixtureContact(id) : await api('GET', `/api/contacts/${id}`);
+    contact = await api('GET', `/api/contacts/${id}`);
   } catch (e) {
     if (loadSeq.contact !== seq) return;
     toast(e.message);
@@ -1361,7 +1300,6 @@ async function openContact(id) {
   }
   if (loadSeq.contact !== seq) return;
   S.contact = contact;
-  if (S.fixtures) S.contactCache[contact.person_id] = contact;
   renderContactPanel(contact);
   const dr = $('#dr');
   if (!dr.open) dr.showModal();
@@ -1380,8 +1318,13 @@ function routeLine(route) {
   return box;
 }
 
+function contactLead(contact) {
+  const leads = contact.leads || [];
+  return leads.find(lead => ACTIVE_STATUSES.includes(lead.status)) || leads[0] || null;
+}
+
 function latestCampaignId(contact) {
-  const lead = (contact.leads || [])[0];
+  const lead = contactLead(contact);
   return lead ? lead.campaign_id : null;
 }
 
@@ -1550,9 +1493,7 @@ async function openMessageForContact(c, hasMessage) {
     return;
   }
   try {
-    const fetched = S.fixtures
-      ? todayEntries().map(e => e.lead).find(l => l.lead_id === saved.lead_id)
-      : await api('GET', `/api/leads/${saved.lead_id}`);
+    const fetched = await api('GET', `/api/leads/${saved.lead_id}`);
     if (!fetched) throw new Error('The saved message could not be opened.');
     const dr = $('#dr');
     if (dr.open) dr.close();
@@ -1565,13 +1506,14 @@ async function openMessageForContact(c, hasMessage) {
 }
 
 function openContactReplyDialog(c) {
+  const lead = contactLead(c);
+  const multiple = (c.leads || []).length > 1;
   openReplyDialog({
-    title: 'Log a reply',
+    title: multiple && lead ? `Log a reply: ${lead.bet}` : 'Log a reply',
     submitLabel: 'Save reply',
     showBounce: true,
     onBounce: () => handleBounce(c),
     onSave: async detail => {
-      const lead = (c.leads || [])[0];
       if (!lead) {
         toast('Add them to a bet first.');
         return false;
@@ -1583,12 +1525,14 @@ function openContactReplyDialog(c) {
 }
 
 function contactSnooze(c) {
-  const lead = (c.leads || [])[0];
+  const lead = contactLead(c);
   if (!lead) {
     toast('Add them to a bet before snoozing.');
     return;
   }
-  openSnoozeDialog({ lead_id: lead.lead_id, person_id: c.person_id, name: c.name, campaign_id: lead.campaign_id });
+  const multiple = (c.leads || []).length > 1;
+  const title = multiple ? `Snooze: until when? — ${lead.bet}` : 'Snooze: until when?';
+  openSnoozeDialog({ lead_id: lead.lead_id, person_id: c.person_id, name: c.name, campaign_id: lead.campaign_id }, null, null, title);
 }
 
 function handleBounce(c) {
@@ -1618,20 +1562,6 @@ function handleBounce(c) {
 }
 
 async function markBounced(c, email) {
-  if (S.fixtures) {
-    const cache = S.contactCache[c.person_id];
-    if (cache) {
-      const route = (cache.routes || []).find(r => r.kind === 'email' && r.value === email);
-      if (route) {
-        route.result = 'invalid';
-        route.checked_on = todayStr();
-      }
-      S.contact = cache;
-    }
-    afterFixtureMutation();
-    toast(`${email} marked as bounced. They will not be contacted at that address.`);
-    return;
-  }
   try {
     await api('POST', `/api/contacts/${c.person_id}/bounce`, { email });
     await refreshAfterChange();
@@ -1645,7 +1575,7 @@ async function contactUseInBet(c) {
   let data = S.bets;
   if (!data) {
     try {
-      data = S.fixtures ? await fixtureJson('bets') : await api('GET', '/api/bets');
+      data = await api('GET', '/api/bets');
       if (!S.bets) S.bets = data;
     } catch (e) {
       toast(e.message);
@@ -1670,30 +1600,10 @@ async function contactUseInBet(c) {
       const campaignId = Number(fd.querySelector('#ub-bet').value);
       const bet = available.find(b => b.campaign_id === campaignId);
       const title = bet ? bet.title : '';
-      if (S.fixtures) {
-        pushUndo();
-        if (!c.bets) c.bets = [];
-        c.bets.unshift(title);
-        const row = ((S.contacts && S.contacts.people) || []).find(p => p.person_id === c.person_id);
-        if (row) {
-          row.bets = c.bets.slice();
-          if (row.state === 'no_bet') row.state = 'not_ready';
-        }
-        const cache = S.contactCache[c.person_id];
-        if (cache) {
-          cache.bets = c.bets.slice();
-          if (!cache.leads) cache.leads = [];
-          cache.leads.unshift({ lead_id: Date.now(), campaign_id: campaignId, bet: title, status: 'not_ready', has_message: false });
-          S.contact = cache;
-        }
-        afterFixtureMutation();
-        toast(`${c.name} added to ${title}.`, [], undoLast);
-        return true;
-      }
       try {
         await api('POST', `/api/contacts/${c.person_id}/bet`, { campaign_id: campaignId });
         await refreshAfterChange();
-        toast(`${c.name} added to ${title}.`, [], undoLast);
+        toast(`${c.name} added to ${title}.`);
         return true;
       } catch (e) {
         toast(e.message);
@@ -1713,28 +1623,6 @@ function confirmOptOut(c) {
 }
 
 async function doOptOut(c) {
-  if (S.fixtures) {
-    const row = ((S.contacts && S.contacts.people) || []).find(p => p.person_id === c.person_id);
-    if (row) row.state = 'do_not_contact';
-    const cache = S.contactCache[c.person_id];
-    if (cache) {
-      cache.state = 'do_not_contact';
-      cache.opted_out_on = todayStr();
-      for (const lead of cache.leads || []) lead.status = 'closed';
-      S.contact = cache;
-    }
-    if (S.board && S.board.cards) {
-      for (const card of S.board.cards) if (card.person_id === c.person_id) card.status = 'closed';
-    }
-    if (S.today) {
-      for (const key of ['replies', 'followups', 'first_messages']) {
-        S.today[key] = (S.today[key] || []).filter(l => l.person_id !== c.person_id);
-      }
-    }
-    afterFixtureMutation();
-    toast(`${c.name} will not be contacted again.`);
-    return;
-  }
   try {
     await api('POST', `/api/contacts/${c.person_id}/optout`);
     await refreshAfterChange();
@@ -1754,23 +1642,6 @@ function confirmDelete(c) {
 }
 
 async function doDelete(c) {
-  if (S.fixtures) {
-    if (S.contacts && S.contacts.people) S.contacts.people = S.contacts.people.filter(p => p.person_id !== c.person_id);
-    delete S.contactCache[c.person_id];
-    if (S.contact && S.contact.person_id === c.person_id) S.contact = null;
-    if (S.today) {
-      for (const key of ['replies', 'followups', 'first_messages']) {
-        S.today[key] = (S.today[key] || []).filter(l => l.person_id !== c.person_id);
-      }
-    }
-    if (S.board) S.board.cards = S.board.cards.filter(card => card.person_id !== c.person_id);
-    const dr = $('#dr');
-    if (dr.open) dr.close();
-    renderHeader();
-    renderCurrentPage();
-    toast(`${c.name} deleted.`);
-    return;
-  }
   try {
     const report = await api('DELETE', `/api/contacts/${c.person_id}`);
     const dr = $('#dr');
@@ -1786,15 +1657,6 @@ async function doDelete(c) {
 async function askClaude({ action, personId = null, campaignId = null, name = '', label = '', text = '' }) {
   const payload = { action, person_id: personId, campaign_id: campaignId, text: text || '' };
   const wasAway = Boolean(S.state && S.state.agent === 'away');
-  if (S.fixtures) {
-    if (!wasAway && S.state) {
-      S.state.agent = 'working';
-      renderHeader();
-    }
-    if (wasAway) toast(`Claude is not connected. ${label} is saved and will wait for ${name}.`);
-    else toast(`Sent to Claude: ${label}, for ${name}`);
-    return;
-  }
   try {
     await api('POST', '/api/requests', payload);
     if (!wasAway && S.state) {
@@ -1803,134 +1665,142 @@ async function askClaude({ action, personId = null, campaignId = null, name = ''
     }
     if (wasAway) toast(`Claude is not connected. ${label} is saved and will wait for ${name}.`);
     else toast(`Sent to Claude: ${label}, for ${name}`);
+    return true;
   } catch (e) {
     toast(e.message);
+    return false;
   }
 }
 
 async function syncMessageIfNeeded(lead) {
-  if (!lead.message) return;
   const bodyEl = $('#today .det .body');
-  if (bodyEl && bodyEl._saving) await bodyEl._saving;
-  if (!bodyEl || !lead.message) return;
-  const text = messageText(bodyEl);
-  if (text === lead.message.body) return;
-  if (S.fixtures) {
-    lead.message.body = text;
-    return;
+  if (bodyEl && bodyEl._saving) {
+    const saved = await bodyEl._saving;
+    return saved || null;
   }
-  await api('POST', `/api/leads/${lead.lead_id}/message`, { body: text });
-  lead.message.body = text;
+  if (!bodyEl) return lead;
+  const text = messageText(bodyEl);
+  if (lead.message && text === lead.message.body) return lead;
+  try {
+    const fresh = await api('POST', `/api/leads/${lead.lead_id}/message`, { body: text });
+    if (!isLoadedLead(lead)) return lead;
+    const needsRender = viewNeedsRefresh(lead, fresh);
+    const updated = rememberLead(fresh, lead);
+    if (needsRender && S.page === 'today' && shownLead() && shownLead().lead_id === updated.lead_id) renderToday();
+    return updated;
+  } catch (e) {
+    toast(e.message);
+    return null;
+  }
 }
 
 async function copyMessage(lead) {
+  const current = shownLead();
+  if (!current) return;
+  lead = current;
   const reason = messageBlockReason(lead);
   if (reason) {
     toast(reason);
     return;
   }
-  let text = lead.message ? lead.message.body : '';
-  const bodyEl = $('#today .det .body');
-  if (bodyEl) text = messageText(bodyEl);
-  const footer = lead.message && lead.message.footer ? lead.message.footer : [];
-  if (footer.length) text = text + (text ? '\n\n' : '') + footer.join('\n');
+  const wasExternal = Boolean(S.externalLead && S.externalLead.lead_id === lead.lead_id);
+  activeActions += 1;
   try {
-    await navigator.clipboard.writeText(text);
-    toast('Message copied. Press S once you have sent it');
-  } catch (e) {
-    toast('Could not copy. Select the text and copy it by hand');
+    const bodyEl = $('#today .det .body');
+    let copiedText = null;
+    if (lead.message) {
+      const footer = lead.message.footer || [];
+      let text = bodyEl ? messageText(bodyEl) : lead.message.body;
+      if (footer.length) text = text + (text ? '\n\n' : '') + footer.join('\n');
+      try {
+        await navigator.clipboard.writeText(text);
+        copiedText = text;
+      } catch (e) {
+        // Try again after the server answers.
+      }
+    }
+    const updated = await syncMessageIfNeeded(lead);
+    if (!updated) return;
+    lead = updated;
+    const footer = lead.message && lead.message.footer ? lead.message.footer : [];
+    let text = lead.message ? lead.message.body : '';
+    if (footer.length) text = text + (text ? '\n\n' : '') + footer.join('\n');
+    try {
+      if (copiedText !== text) await navigator.clipboard.writeText(text);
+      if (wasExternal) leaveExternalView();
+      toast('Message copied. Press S once you have sent it');
+    } catch (e) {
+      toast('Could not copy. Select the text and copy it by hand');
+    }
+  } finally {
+    activeActions -= 1;
   }
 }
 
 async function markSent(lead) {
+  const current = shownLead();
+  if (!current) return;
+  lead = current;
   const reason = messageBlockReason(lead);
   if (reason) {
     toast(reason);
     return;
   }
+  const wasExternal = Boolean(S.externalLead && S.externalLead.lead_id === lead.lead_id);
+  activeActions += 1;
   try {
-    await syncMessageIfNeeded(lead);
-  } catch (e) {
-    toast(e.message);
-    return;
-  }
-  const kind = lead.message ? lead.message.kind : 'first';
-  const days = kind === 'followup' ? 5 : 4;
-  const text = `${lead.name} marked as sent. Next check in ${days} working days`;
-  lastChangedLead = lead.lead_id;
-  if (S.fixtures) {
-    pushUndo();
-    fixtureRemoveLeadFromToday(lead.lead_id);
-    if (S.board && S.board.cards) {
-      const card = S.board.cards.find(c => c.lead_id === lead.lead_id);
-      if (card) {
-        card.status = 'waiting';
-        card.next_step = `Follow-up due in ${days} working days`;
-        card.stale = false;
-      }
+    const updated = await syncMessageIfNeeded(lead);
+    if (!updated) return;
+    lead = updated;
+    const laterReason = messageBlockReason(lead);
+    if (laterReason) {
+      toast(laterReason);
+      return;
     }
-    if (S.contacts && S.contacts.people) {
-      const row = S.contacts.people.find(p => p.person_id === lead.person_id);
-      if (row) {
-        row.state = 'waiting';
-        row.last_contact = todayStr();
-      }
+    const kind = lead.message ? lead.message.kind : 'first';
+    const days = kind === 'followup' ? 5 : 4;
+    const text = `${lead.name} marked as sent. Next check in ${days} working days`;
+    lastChangedLead = lead.lead_id;
+    try {
+      await api('POST', `/api/leads/${lead.lead_id}/sent`);
+      await refreshAfterChange();
+      if (wasExternal) leaveExternalView();
+      toast(text, [], undoLast);
+    } catch (e) {
+      toast(e.message);
     }
-    const cache = S.contactCache[lead.person_id];
-    if (cache) {
-      cache.state = 'waiting';
-      cache.last_contact = todayStr();
-      for (const l of cache.leads || []) if (l.lead_id === lead.lead_id) { l.status = 'waiting'; l.has_message = false; }
-      if (S.contact && S.contact.person_id === lead.person_id) S.contact = cache;
-    }
-    afterFixtureMutation();
-    toast(text, [], undoLast);
-    return;
-  }
-  try {
-    await api('POST', `/api/leads/${lead.lead_id}/sent`);
-    await refreshAfterChange();
-    toast(text, [], undoLast);
-  } catch (e) {
-    toast(e.message);
+  } finally {
+    activeActions -= 1;
   }
 }
 
 async function skipLead(lead) {
+  const current = shownLead();
+  if (!current) return;
+  lead = current;
+  const wasExternal = Boolean(S.externalLead && S.externalLead.lead_id === lead.lead_id);
   const text = `${lead.name} skipped until tomorrow.`;
   lastChangedLead = lead.lead_id;
-  if (S.fixtures) {
-    pushUndo();
-    fixtureRemoveLeadFromToday(lead.lead_id);
-    afterFixtureMutation();
-    toast(text, [], undoLast);
-    return;
-  }
+  activeActions += 1;
   try {
     await api('POST', `/api/leads/${lead.lead_id}/skip`);
     await refreshAfterChange();
+    if (wasExternal) leaveExternalView();
     toast(text, [], undoLast);
   } catch (e) {
     toast(e.message);
+  } finally {
+    activeActions -= 1;
   }
 }
 
 async function undoLast() {
-  if (S.fixtures) {
-    lastChangedLead = null;
-    if (!restoreUndo()) {
-      toast('Nothing to undo.');
-      return;
-    }
-    toast('Undone.');
-    return;
-  }
   try {
     const target = lastChangedLead;
     lastChangedLead = null;
     const result = await api('POST', '/api/undo');
     await refreshAfterChange();
-    if (target && S.page === 'today' && todayLeadById(target)) {
+    if (target && S.page === 'today' && todayEntries().some(x => x.lead.lead_id === target)) {
       S.selected = target;
       renderToday();
     }
@@ -2032,6 +1902,7 @@ function openFormDialog(options) {
   };
   fd.onclose = () => {
     restoreFocus();
+    schedulePendingReloadCheck();
   };
   form.addEventListener('submit', async e => {
     e.preventDefault();
@@ -2163,9 +2034,9 @@ function openMeetingDialog(lead, onCancel, returnFocus) {
   });
 }
 
-function openSnoozeDialog(lead, onCancel, returnFocus) {
+function openSnoozeDialog(lead, onCancel, returnFocus, title) {
   openFormDialog({
-    title: 'Snooze: until when?',
+    title: title || 'Snooze: until when?',
     submitLabel: 'Snooze',
     onCancel,
     returnFocus,
@@ -2284,32 +2155,10 @@ async function fetchPageData(page) {
     return true;
   };
   try {
-    if (page === 'today') {
-      if (S.fixtures) {
-        if (!S.today) return apply(await fixtureJson('today'));
-        return isCurrent();
-      }
-      return apply(await api('GET', '/api/today'));
-    }
-    if (page === 'pipe') {
-      if (S.fixtures) {
-        if (!S.board) return apply(await fixtureJson('board'));
-        return isCurrent();
-      }
-      return apply(await api('GET', '/api/board'));
-    }
-    if (page === 'bets') {
-      if (S.fixtures) {
-        if (!S.bets) return apply(await fixtureJson('bets'));
-        return isCurrent();
-      }
-      return apply(await api('GET', '/api/bets'));
-    }
+    if (page === 'today') return apply(await api('GET', '/api/today'));
+    if (page === 'pipe') return apply(await api('GET', '/api/board'));
+    if (page === 'bets') return apply(await api('GET', '/api/bets'));
     if (page === 'people') {
-      if (S.fixtures) {
-        if (!S.contacts) return apply(await fixtureJson('contacts'));
-        return isCurrent();
-      }
       const params = new URLSearchParams();
       params.set('q', S.contactsQuery.q);
       params.set('filter', S.contactsQuery.filter);
@@ -2353,10 +2202,6 @@ function renderCurrentPage() {
 }
 
 async function refreshAfterChange() {
-  if (S.fixtures) {
-    afterFixtureMutation();
-    return;
-  }
   try {
     S.state = await api('GET', '/api/state');
     processRequestResults(S.state && S.state.requests);
@@ -2395,10 +2240,6 @@ async function setPage(page) {
 }
 
 async function reloadContacts() {
-  if (S.fixtures) {
-    renderContacts();
-    return;
-  }
   try {
     const fresh = await fetchPageData('people');
     if (fresh) S.error = null;
@@ -2411,11 +2252,6 @@ async function reloadContacts() {
 
 async function exportExcel() {
   const btn = $('#export');
-  if (S.fixtures) {
-    btn.textContent = 'Excel file ready';
-    toast('Excel file ready');
-    return;
-  }
   const original = 'Export to Excel';
   try {
     const res = await fetch('/api/export.xlsx', { credentials: 'omit', headers: authHeaders() });
@@ -2447,6 +2283,19 @@ async function exportExcel() {
 
 async function switchProfile(id) {
   if (!S.state) return;
+  if (S.signedOut) {
+    renderHeader();
+    renderNotice();
+    return;
+  }
+  try {
+    await api('POST', '/api/profile', { id });
+  } catch (e) {
+    renderHeader();
+    renderNotice();
+    toast(e.message);
+    return;
+  }
   invalidateAllLoads();
   const dr = $('#dr');
   if (dr.open) dr.close();
@@ -2465,29 +2314,8 @@ async function switchProfile(id) {
   S.bets = null;
   S.contacts = null;
   S.contact = null;
-  S.contactCache = {};
-  S.undoStack = [];
   S.error = null;
-  if (S.fixtures) {
-    const chosen = (S.state.profiles || []).find(p => p.id === id);
-    if (chosen) {
-      S.state.profile = chosen;
-      for (const p of S.state.profiles) p.is_current = p.id === id;
-    }
-    const kind = S.state.profile ? S.state.profile.kind : 'agency';
-    if ((S.page === 'bets' || S.page === 'people') && kind !== 'agency') S.page = 'today';
-    try {
-      await fetchPageData(S.page);
-    } catch (e) {
-      S.error = e.message;
-    }
-    processRequestResults(S.state.requests);
-    renderNotice();
-    renderCurrentPage();
-    return;
-  }
   try {
-    await api('POST', '/api/profile', { id });
     S.state = await api('GET', '/api/state');
     processRequestResults(S.state && S.state.requests);
     const kind = S.state.profile ? S.state.profile.kind : 'agency';
@@ -2514,8 +2342,42 @@ function isEditing() {
 let pollTimer = null;
 let pollFailures = 0;
 let pendingReload = false;
+let pendingState = null;
+
+async function reloadFromState(state) {
+  S.state = state;
+  pendingReload = false;
+  pendingState = null;
+  try {
+    const fresh = await fetchPageData(S.page);
+    if (fresh) S.error = null;
+  } catch (e) {
+    S.error = e.message;
+  }
+  renderNotice();
+  renderCurrentPage();
+  await reloadOpenContact();
+}
+
+async function flushPendingReload() {
+  if (!pendingReload || !pendingState || S.signedOut || S.pollBusy || isEditing()) return;
+  const state = pendingState;
+  S.pollBusy = true;
+  try {
+    await reloadFromState(state);
+  } finally {
+    S.pollBusy = false;
+  }
+}
+
+function schedulePendingReloadCheck() {
+  setTimeout(() => {
+    if (pendingReload && !isEditing()) flushPendingReload();
+  }, 0);
+}
+
 async function pollState() {
-  if (S.fixtures || S.signedOut || S.pollBusy) return;
+  if (S.signedOut || S.pollBusy) return;
   S.pollBusy = true;
   try {
     let state;
@@ -2544,23 +2406,15 @@ async function pollState() {
     const requestsAfter = JSON.stringify(state.requests || []);
     const requestsChanged = requestsBefore !== requestsAfter;
     processRequestResults(state.requests);
-    if (wasDisconnected) pendingReload = true;
-    if (state.revision !== S.state.revision) pendingReload = true;
+    if (wasDisconnected || state.revision !== S.state.revision || state.today !== S.state.today) {
+      pendingReload = true;
+      pendingState = state;
+    }
     S.state.agent = state.agent;
     S.state.week = state.week;
     S.state.requests = state.requests;
     if (pendingReload && !isEditing()) {
-      S.state = state;
-      pendingReload = false;
-      try {
-        const fresh = await fetchPageData(S.page);
-        if (fresh) S.error = null;
-      } catch (e) {
-        S.error = e.message;
-      }
-      renderNotice();
-      renderCurrentPage();
-      await reloadOpenContact();
+      await reloadFromState(pendingState || state);
     } else {
       renderHeader();
       if (wasDisconnected) renderNotice();
@@ -2578,8 +2432,7 @@ async function loadAll() {
   renderNotice();
   renderCurrentPage();
   try {
-    if (S.fixtures) S.state = await fixtureJson('state');
-    else S.state = await api('GET', '/api/state');
+    S.state = await api('GET', '/api/state');
     if (!S.state || !S.state.profile) {
       S.loading = false;
       renderHeader();
@@ -2611,34 +2464,33 @@ function onKeyDown(e) {
   if (target && (target.isContentEditable || /^(SELECT|INPUT|TEXTAREA)$/.test(target.tagName))) return;
   if (S.page !== 'today') return;
   const entries = todayEntries();
-  if (!entries.length) return;
   const key = String(e.key || '').toLowerCase();
   if (key === 'j' || key === 'k') {
+    if (!entries.length) return;
     const ids = entries.map(item => item.lead.lead_id);
     let index = ids.indexOf(S.selected);
     if (index < 0) index = 0;
     else index = Math.max(0, Math.min(ids.length - 1, index + (key === 'j' ? 1 : -1)));
+    S.externalLead = null;
     S.selected = ids[index];
     renderToday();
     e.preventDefault();
     return;
   }
+  const lead = shownLead();
+  if (!lead) return;
   if (key === 'c') {
     e.preventDefault();
-    const lead = todayLeadById(S.selected);
-    if (lead) copyMessage(lead);
+    copyMessage(lead);
   } else if (key === 's') {
     e.preventDefault();
-    const lead = todayLeadById(S.selected);
-    if (lead) markSent(lead);
+    markSent(lead);
   } else if (key === 'h') {
     e.preventDefault();
-    const lead = todayLeadById(S.selected);
-    if (lead) openSnoozeDialog(lead);
+    openSnoozeDialog(lead);
   } else if (key === 'x') {
     e.preventDefault();
-    const lead = todayLeadById(S.selected);
-    if (lead) skipLead(lead);
+    skipLead(lead);
   }
 }
 
@@ -2655,10 +2507,6 @@ function init() {
     S.contactsQuery.q = search.value.trim();
     S.contactsQuery.page = 1;
     invalidateLoad('people');
-    if (S.fixtures) {
-      renderContacts();
-      return;
-    }
     if (searchTimer) clearTimeout(searchTimer);
     searchTimer = setTimeout(() => reloadContacts(), 150);
   });
@@ -2692,6 +2540,7 @@ function init() {
     if (e.target === dr) dr.close();
   });
 
+  document.addEventListener('focusout', () => schedulePendingReloadCheck());
   window.addEventListener('keydown', onKeyDown);
   loadAll();
   pollTimer = setInterval(pollState, 2000);

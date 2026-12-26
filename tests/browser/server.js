@@ -23,6 +23,12 @@ async function start() {
   let origin = '';
   db.leads = {};
   for (const l of LISTS.flatMap(k => db.today[k])) db.leads[l.lead_id] = JSON.parse(JSON.stringify(l));
+  const originalFooters = new Map();
+  const originalChecks = new Map();
+  for (const l of LISTS.flatMap(k => db.today[k])) {
+    if (l.message && Array.isArray(l.message.footer)) originalFooters.set(l.lead_id, l.message.footer.slice());
+    if (Array.isArray(l.checks)) originalChecks.set(l.lead_id, l.checks.slice());
+  }
   const token = crypto.randomBytes(32).toString('hex');
   const code = crypto.randomBytes(32).toString('hex');
   const codes = new Set([code]); // each works once
@@ -98,6 +104,40 @@ async function start() {
     return synthesizeLead(id);
   }
 
+  function defaultFooter() {
+    const profile = db.state.profile || {};
+    const lines = [];
+    const postal = String(profile.postal_address || '').trim();
+    if (postal) lines.push(`Example Agency, ${postal}`);
+    lines.push('If you would rather not hear from me, reply "no thanks" and I will not write again.');
+    return lines;
+  }
+
+  function saveMessage(id, body) {
+    if (typeof body !== 'string' || !body.trim()) return fail('Write a message first.');
+    let lead = leads().find(l => l.lead_id === id);
+    if (!lead && db.leads[id] && db.leads[id].lead_id === id) lead = db.leads[id];
+    if (!lead) lead = synthesizeLead(id);
+    if (!lead) return fail('Lead not found.');
+    if (!lead.message) {
+      const kind = lead.status === 'replied' ? 'answer'
+        : (lead.status === 'waiting' || lead.status === 'closed' ? 'followup' : 'first');
+      const footer = originalFooters.has(id) ? originalFooters.get(id).slice() : defaultFooter();
+      lead.message = { kind, body, fact_text: '', footer };
+      if (!Array.isArray(lead.checks) || !lead.checks.length) {
+        lead.checks = originalChecks.has(id) ? originalChecks.get(id).slice() : (lead.checks || []);
+      }
+    } else {
+      lead.message.body = body;
+    }
+    if (!leads().includes(lead)) db.leads[id] = lead;
+    if (db.contact && Array.isArray(db.contact.leads)) {
+      const summary = db.contact.leads.find(l => l.lead_id === id);
+      if (summary) summary.has_message = true;
+    }
+    return lead;
+  }
+
   function contact(id) {
     if (id === db.contact.person_id) return db.contact;
     const row = person(id);
@@ -133,6 +173,10 @@ async function start() {
     const live = leads().find(l => l.lead_id === id);
     if (live) db.leads[id] = { ...JSON.parse(JSON.stringify(live)), status: to };
     else if (db.leads[id]) db.leads[id].status = to;
+    if (db.contact && Array.isArray(db.contact.leads)) {
+      const summary = db.contact.leads.find(l => l.lead_id === id);
+      if (summary) summary.status = to;
+    }
     dropLeads(l => l.lead_id === id);
   }
 
@@ -141,6 +185,7 @@ async function start() {
     const p = url.pathname;
     let m;
     if (method === 'GET') {
+
       if (p === '/api/state') return db.state;
       if (p === '/api/today') return db.today;
       if (p === '/api/board') return db.board;
@@ -182,14 +227,19 @@ async function start() {
     }
     if ((m = p.match(/^\/api\/leads\/(\d+)\/(status|message|sent|skip)$/))) {
       const id = Number(m[1]);
-      if (m[2] === 'status') move(id, body.to);
-      else if (m[2] === 'sent') move(id, 'waiting');
-      else if (m[2] === 'skip') dropLeads(l => l.lead_id === id);
-      else {
-        for (const l of leads()) if (l.lead_id === id) l.message.body = body.body;
-        if (db.leads[id] && db.leads[id].message) db.leads[id].message.body = body.body;
+      if (m[2] === 'status') {
+        move(id, body.to);
+        return leadFor(id) || {};
       }
-      return {};
+      if (m[2] === 'sent') {
+        move(id, 'waiting');
+        return leadFor(id) || {};
+      }
+      if (m[2] === 'skip') {
+        dropLeads(l => l.lead_id === id);
+        return {};
+      }
+      return saveMessage(id, body.body);
     }
     if ((m = p.match(/^\/api\/contacts\/(\d+)(?:\/(bet|optout|bounce))?$/))) {
       const id = Number(m[1]);
@@ -198,8 +248,43 @@ async function start() {
         db.board.cards = db.board.cards.filter(c => c.person_id !== id);
         dropLeads(l => l.person_id === id);
       } else if (m[2] === 'optout') {
-        person(id).state = 'do_not_contact';
+        const row = person(id);
+        if (row) row.state = 'do_not_contact';
+        if (db.contact && db.contact.person_id === id) {
+          db.contact.state = 'do_not_contact';
+          db.contact.opted_out_on = db.state.today;
+          for (const lead of db.contact.leads || []) lead.status = 'closed';
+        }
         dropLeads(l => l.person_id === id);
+      } else if (m[2] === 'bounce') {
+        const contact = db.contact && db.contact.person_id === id ? db.contact : null;
+        if (contact) {
+          const route = (contact.routes || []).find(r => r.kind === 'email' && r.value === body.email);
+          if (route) {
+            route.result = 'invalid';
+            route.checked_on = db.state.today;
+          }
+        }
+      } else if (m[2] === 'bet') {
+        const chosen = (db.bets.bets || []).find(b => b.campaign_id === body.campaign_id);
+        const title = chosen ? chosen.title : '';
+        const row = person(id);
+        if (row) {
+          row.bets = [title, ...(row.bets || []).filter(t => t !== title)];
+          if (row.state === 'no_bet') row.state = 'not_ready';
+        }
+        if (db.contact && db.contact.person_id === id) {
+          db.contact.bets = [title, ...(db.contact.bets || []).filter(t => t !== title)];
+          const maxLead = (db.contact.leads || []).reduce((high, l) => Math.max(high, l.lead_id), id);
+          db.contact.leads = db.contact.leads || [];
+          db.contact.leads.unshift({
+            lead_id: maxLead + 1,
+            campaign_id: body.campaign_id,
+            bet: title,
+            status: 'not_ready',
+            has_message: false
+          });
+        }
       }
       return {};
     }
