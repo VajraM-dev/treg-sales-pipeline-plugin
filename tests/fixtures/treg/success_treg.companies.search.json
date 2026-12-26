@@ -1,0 +1,26 @@
+{
+  "result": {
+    "output": {
+      "companies": [
+        {
+          "name": "Marlow Orchard Supplies",
+          "domain": "marlow-orchard.example",
+          "industry": "Wholesale",
+          "size": "11-50",
+          "city": "Cork",
+          "country": "Ireland"
+        }
+      ],
+      "count": 1,
+      "next_cursor": null
+    },
+    "_treg": {
+      "served_by": "fixture"
+    }
+  },
+  "_treg": {
+    "http_status": 200,
+    "call_id": "call-fixture",
+    "charged_micro": 1000
+  }
+}

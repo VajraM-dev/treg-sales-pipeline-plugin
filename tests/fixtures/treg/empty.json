@@ -1,0 +1,19 @@
+{
+  "result": {
+    "output": {
+      "companies": [],
+      "people": [],
+      "email": null,
+      "status": null,
+      "count": 0
+    },
+    "_treg": {
+      "served_by": "fixture"
+    }
+  },
+  "_treg": {
+    "http_status": 200,
+    "call_id": "call-fixture",
+    "charged_micro": 0
+  }
+}

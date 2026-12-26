@@ -1,0 +1,18 @@
+{
+  "result": {
+    "count": 1,
+    "data": [
+      {
+        "title": "Marlow Orchard Supplies opens a second depot",
+        "publisher": "The Sample Gazette",
+        "url": "https://gazette.example/depot",
+        "published_date": "2026-12-05T00:00:00"
+      }
+    ]
+  },
+  "_treg": {
+    "http_status": 200,
+    "call_id": "call-fixture",
+    "charged_micro": 1000
+  }
+}

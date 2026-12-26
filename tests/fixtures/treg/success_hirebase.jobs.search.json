@@ -1,0 +1,16 @@
+{
+  "result": {
+    "jobs": [
+      {
+        "job_title": "Order Processing Coordinator",
+        "application_link": "https://marlow-orchard.example/jobs/1",
+        "date_posted": "2026-12-10"
+      }
+    ]
+  },
+  "_treg": {
+    "http_status": 200,
+    "call_id": "call-fixture",
+    "charged_micro": 1000
+  }
+}

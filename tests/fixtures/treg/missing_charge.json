@@ -1,0 +1,14 @@
+{
+  "result": {
+    "output": {
+      "email": "priya.ellwood@marlow-orchard.example"
+    },
+    "_treg": {
+      "served_by": "fixture"
+    }
+  },
+  "_treg": {
+    "http_status": 200,
+    "call_id": "call-fixture"
+  }
+}
