@@ -349,9 +349,405 @@ fn apply(s: &mut Store, lead_id: i64, action: &DemoAction, today: Date) -> Resul
 }
 
 fn make_ready(s: &mut Store, lead_id: i64, body: &str, fact_text: &str, date: Date) -> Result<()> {
-    let view = service::save_message(s, lead_id, body, fact_text)?;
-    if view.status != Status::Ready {
-        service::change_status(s, lead_id, Status::Ready, Detail::None, date)?;
-    }
+    service::save_message(s, lead_id, body, fact_text)?;
+    service::change_status(s, lead_id, Status::Ready, Detail::None, date)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        ContactFilter, ContactState, LeadView, StateView, Status, TodayView, Verdict,
+    };
+    use crate::rules::{self, CountryRules, Permission};
+    use crate::service;
+    use crate::store::Store;
+    use jiff::civil::date;
+    use std::collections::HashSet;
+
+    const TODAY: Date = date(2027, 1, 12);
+
+    fn loaded(today: Date) -> (tempfile::TempDir, Store, i64) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(&dir.path().join("pipeline.db")).unwrap();
+        crate::demo::load(&mut s, today).unwrap();
+        let profile: i64 = s
+            .read()
+            .query_row("SELECT id FROM profiles WHERE is_current = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        (dir, s, profile)
+    }
+
+    fn lead_dates(lead: &LeadView) -> Vec<Date> {
+        let mut dates = vec![lead.status_since];
+        if let Some(signal) = &lead.signal {
+            dates.push(signal.dated_on);
+            dates.push(signal.checked_on);
+        }
+        for route in &lead.routes {
+            if let Some(date) = route.checked_on {
+                dates.push(date);
+            }
+            if let Some(date) = route.consent_on {
+                dates.push(date);
+            }
+        }
+        for item in &lead.history {
+            dates.push(item.at.to_zoned_datetime(jiff::tz::TimeZone::UTC).date());
+        }
+        dates
+    }
+
+    fn check_example_link(link: &str) {
+        let rest = link
+            .strip_prefix("https://")
+            .or_else(|| link.strip_prefix("http://"))
+            .expect("link has a scheme");
+        let host = rest
+            .split(['/', ':', '?', '#'])
+            .next()
+            .unwrap()
+            .to_lowercase();
+        assert!(host.ends_with(".example"), "link outside .example: {link}");
+    }
+
+    fn check_example_email(email: &str) {
+        let (_, domain) = email.rsplit_once('@').expect("email has an @");
+        assert!(
+            domain.to_lowercase().ends_with(".example"),
+            "email outside .example: {email}"
+        );
+    }
+
+    fn check_strings(value: &serde_json::Value) {
+        match value {
+            serde_json::Value::String(text) => {
+                for token in text.split(|c: char| {
+                    c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '[' | ']' | '"' | '\'')
+                }) {
+                    if token.starts_with("https://") || token.starts_with("http://") {
+                        check_example_link(token.trim_end_matches('.'));
+                    }
+                    if token.contains('@') && token.contains('.') {
+                        check_example_email(token.trim_end_matches('.'));
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(check_strings),
+            serde_json::Value::Object(map) => map.values().for_each(check_strings),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn the_demo_state_and_profile_are_invented() {
+        let (_dir, mut s, profile) = loaded(TODAY);
+        let state: StateView = service::state(&mut s, profile, TODAY).unwrap();
+        assert!(state.demo);
+        assert_eq!(state.profile.name, "Demo agency");
+        assert_eq!(state.profile.kind, crate::model::ProfileKind::Agency);
+        assert_eq!(state.profile.id, profile);
+    }
+
+    #[test]
+    fn today_has_the_mockup_queues_with_messages() {
+        let (_dir, mut s, profile) = loaded(TODAY);
+        let today: TodayView = service::today(&mut s, profile, TODAY).unwrap();
+        assert_eq!(today.date, TODAY);
+        assert_eq!(today.replies.len(), 1);
+        assert_eq!(today.followups.len(), 1);
+        assert_eq!(today.first_messages.len(), 2);
+        for lead in today
+            .replies
+            .iter()
+            .chain(&today.followups)
+            .chain(&today.first_messages)
+        {
+            let message = lead
+                .message
+                .as_ref()
+                .expect("every queue lead has a message");
+            assert!(!message.body.trim().is_empty(), "{}", lead.name);
+        }
+    }
+
+    #[test]
+    fn board_has_a_card_in_every_status() {
+        let (_dir, mut s, profile) = loaded(TODAY);
+        let board = service::board(&mut s, profile).unwrap();
+        let seen: HashSet<Status> = board.cards.iter().map(|card| card.status).collect();
+        for status in [
+            Status::NotReady,
+            Status::Ready,
+            Status::Waiting,
+            Status::Replied,
+            Status::Meeting,
+            Status::Snoozed,
+            Status::Closed,
+        ] {
+            assert!(seen.contains(&status), "the board has no {status:?} card");
+        }
+    }
+
+    #[test]
+    fn bets_show_saved_contacted_counts_suggested_and_opportunities() {
+        let (_dir, mut s, profile) = loaded(TODAY);
+        let bets = service::bets(&mut s, profile).unwrap();
+        assert!(!bets.opportunities.is_empty());
+        let running: Vec<_> = bets
+            .bets
+            .iter()
+            .filter(|bet| bet.state == CampaignState::Running)
+            .collect();
+        assert!(
+            running.iter().any(|bet| bet.contacted < 50),
+            "no running bet below 50"
+        );
+        let above = running
+            .iter()
+            .find(|bet| bet.contacted > 50)
+            .expect("no running bet above 50");
+        let saved: u32 = s
+            .read()
+            .query_row(
+                "SELECT count(*) FROM leads WHERE campaign_id = ?1 AND sent_count > 0",
+                [above.campaign_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(above.contacted, saved);
+        assert!(
+            bets.bets
+                .iter()
+                .any(|bet| bet.state == CampaignState::Suggested),
+            "no suggested bet"
+        );
+        for bet in &bets.bets {
+            if bet.contacted < 50 {
+                assert_eq!(bet.verdict, Verdict::TooEarly);
+            } else {
+                assert_eq!(bet.verdict, Verdict::EnoughToReview);
+            }
+        }
+    }
+
+    #[test]
+    fn contacts_include_never_contacted_not_a_fit_and_do_not_contact() {
+        let (_dir, mut s, profile) = loaded(TODAY);
+        let all = service::contacts(&mut s, profile, "", ContactFilter::All, 1).unwrap();
+        assert!(all.people.iter().any(|row| row.last_contact.is_none()));
+        assert!(
+            all.people
+                .iter()
+                .any(|row| row.state == ContactState::NotAFit)
+        );
+        assert!(
+            all.people
+                .iter()
+                .any(|row| row.state == ContactState::DoNotContact)
+        );
+
+        let never =
+            service::contacts(&mut s, profile, "", ContactFilter::NeverContacted, 1).unwrap();
+        assert!(!never.people.is_empty());
+        assert!(never.people.iter().all(|row| row.last_contact.is_none()));
+
+        let not_fit = service::contacts(&mut s, profile, "", ContactFilter::NotAFit, 1).unwrap();
+        assert!(!not_fit.people.is_empty());
+        assert!(
+            not_fit
+                .people
+                .iter()
+                .all(|row| row.state == ContactState::NotAFit)
+        );
+
+        let do_not =
+            service::contacts(&mut s, profile, "", ContactFilter::DoNotContact, 1).unwrap();
+        assert!(!do_not.people.is_empty());
+        assert!(
+            do_not
+                .people
+                .iter()
+                .all(|row| row.state == ContactState::DoNotContact)
+        );
+    }
+
+    #[test]
+    fn ready_people_pass_country_rules_and_germany_needs_consent() {
+        let (_dir, mut s, profile) = loaded(TODAY);
+        let rules = CountryRules::shipped();
+        let today = service::today(&mut s, profile, TODAY).unwrap();
+
+        for (name, country) in [("Mara Lindqvist", "France"), ("Tom Okafor", "Ireland")] {
+            let lead = today
+                .first_messages
+                .iter()
+                .find(|lead| lead.name == name)
+                .unwrap_or_else(|| panic!("{name} is not in the first messages"));
+            assert_eq!(lead.status, Status::Ready);
+            assert_eq!(lead.country, country);
+            assert!(lead.missing.is_none());
+            assert!(!lead.checks.is_empty());
+            let route = lead
+                .routes
+                .iter()
+                .find(|route| {
+                    route.kind == RouteKind::Email
+                        && route.result == CheckResult::Valid
+                        && rules::is_named_address(&route.value)
+                })
+                .expect("a valid named email");
+            assert!(
+                matches!(rules.email(country, true), Permission::Allowed { .. }),
+                "{country} must allow cold email"
+            );
+            assert!(
+                matches!(
+                    rules.email(&lead.country, rules::is_named_address(&route.value)),
+                    Permission::Allowed { .. }
+                ),
+                "{name} must pass the country rule"
+            );
+        }
+
+        let board = service::board(&mut s, profile).unwrap();
+        let jonas = board
+            .cards
+            .iter()
+            .find(|card| card.name == "Jonas Weil")
+            .expect("the German contact is missing");
+        let jonas_contact = service::contact(&mut s, jonas.person_id).unwrap();
+        assert_eq!(jonas_contact.row.country, "Germany");
+        assert_eq!(jonas.status, Status::NotReady);
+        let route = jonas_contact
+            .routes
+            .iter()
+            .find(|route| route.kind == RouteKind::Email)
+            .expect("the German contact has an email");
+        assert_eq!(route.result, CheckResult::Valid);
+        assert!(route.consent_source.is_none());
+        assert!(route.consent_on.is_none());
+        let missing = jonas.missing.as_deref().expect("Germany needs consent");
+        assert!(missing.contains("Germany"), "{missing}");
+        assert!(missing.to_lowercase().contains("consent"), "{missing}");
+        assert_eq!(rules.email("Germany", true), Permission::ConsentNeeded);
+    }
+
+    #[test]
+    fn loading_on_new_years_day_and_leap_day_has_no_unplanned_future_dates() {
+        for today in [date(2027, 1, 1), date(2028, 2, 29)] {
+            let (_dir, mut s, profile) = loaded(today);
+            let state = service::state(&mut s, profile, today).unwrap();
+            assert_eq!(state.today, today);
+            let today_view = service::today(&mut s, profile, today).unwrap();
+            let board = service::board(&mut s, profile).unwrap();
+            let bets = service::bets(&mut s, profile).unwrap();
+            let contacts = service::contacts(&mut s, profile, "", ContactFilter::All, 1).unwrap();
+
+            for row in &contacts.people {
+                if let Some(last) = row.last_contact {
+                    assert!(last <= today, "{}", row.name);
+                }
+                let contact = service::contact(&mut s, row.person_id).unwrap();
+                assert!(contact.found_on <= today);
+                for route in &contact.routes {
+                    if let Some(date) = route.checked_on {
+                        assert!(date <= today, "{}", row.name);
+                    }
+                    if let Some(date) = route.consent_on {
+                        assert!(date <= today, "{}", row.name);
+                    }
+                }
+                for signal in &contact.signals {
+                    assert!(signal.dated_on <= today, "{}", row.name);
+                    assert!(signal.checked_on <= today, "{}", row.name);
+                }
+                for item in &contact.history {
+                    let date = item.at.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
+                    assert!(date <= today, "{}", row.name);
+                }
+            }
+            for card in &board.cards {
+                assert!(card.status_since <= today, "{}", card.name);
+            }
+            let all_leads: Vec<&LeadView> = today_view
+                .replies
+                .iter()
+                .chain(&today_view.followups)
+                .chain(&today_view.first_messages)
+                .collect();
+            for lead in all_leads {
+                for date in lead_dates(lead) {
+                    assert!(date <= today, "{} has date {date}", lead.name);
+                }
+                if lead.due_on.is_some_and(|due| due > today) {
+                    assert!(
+                        matches!(
+                            lead.status,
+                            Status::Waiting | Status::Meeting | Status::Snoozed
+                        ),
+                        "{} has an unplanned future date",
+                        lead.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_demo_email_and_link_uses_example() {
+        let (_dir, mut s, profile) = loaded(TODAY);
+        let file: serde_json::Value =
+            serde_json::from_str(include_str!("../data/demo.json")).unwrap();
+        check_strings(&file);
+
+        let state = service::state(&mut s, profile, TODAY).unwrap();
+        if let Some(link) = &state.profile.calendar_url {
+            check_example_link(link);
+        }
+        let bets = service::bets(&mut s, profile).unwrap();
+        for opportunity in &bets.opportunities {
+            check_example_link(&opportunity.url);
+        }
+        let today = service::today(&mut s, profile, TODAY).unwrap();
+        for lead in today
+            .replies
+            .iter()
+            .chain(&today.followups)
+            .chain(&today.first_messages)
+        {
+            if let Some(signal) = &lead.signal {
+                check_example_link(&signal.url);
+            }
+            for route in &lead.routes {
+                if route.kind == RouteKind::Email {
+                    check_example_email(&route.value);
+                }
+            }
+        }
+        let contacts = service::contacts(&mut s, profile, "", ContactFilter::All, 1).unwrap();
+        for row in &contacts.people {
+            let contact = service::contact(&mut s, row.person_id).unwrap();
+            if let Some(domain) = &contact.domain {
+                assert!(
+                    domain.to_lowercase().ends_with(".example"),
+                    "domain outside .example: {domain}"
+                );
+            }
+            if !contact.source_url.is_empty() {
+                check_example_link(&contact.source_url);
+            }
+            for route in &contact.routes {
+                if route.kind == RouteKind::Email {
+                    check_example_email(&route.value);
+                }
+            }
+            for signal in &contact.signals {
+                check_example_link(&signal.url);
+            }
+        }
+    }
 }

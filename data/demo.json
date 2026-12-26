@@ -394,7 +394,7 @@
               "kind": "followup",
               "body": "Hi Petra,\n\nOne thought to add. With a new showroom open, the first weeks of delivery questions usually show where the same answers repeat.\n\nWould it help if I showed you what that looks like?",
               "fact_text": "a new showroom open",
-              "sent_days_ago": 5
+              "sent_days_ago": 1
             }
           ]
         }
@@ -440,7 +440,7 @@
               "kind": "first",
               "body": "Hi Aoife,\n\nI saw Fenmark Cover lists a shared inbox for claim enquiries. Are claim documents checked by hand before they reach the right person?\n\nI build tools that sort claim documents for staff to check.\n\nWould a short call be useful?",
               "fact_text": "a shared inbox for claim enquiries",
-              "days_ago": 12
+              "days_ago": 1
             }
           ]
         }
@@ -737,6 +737,1966 @@
       "routes": [],
       "signals": [],
       "leads": []
+    },
+    {
+      "name": "Veera Korhonen",
+      "role": "Customer Service Manager",
+      "company": "Aurora Trails",
+      "domain": "auroratrails.example",
+      "industry": "Travel",
+      "size": "60 staff",
+      "city": "Helsinki",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://auroratrails.example/team",
+      "found_days_ago": 30,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "veera.korhonen@auroratrails.example",
+          "result": "valid",
+          "checked_days_ago": 29
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Veera,\n\nI saw Aurora Trails handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 30
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 10
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Ville Korhonen",
+      "role": "Operations Lead",
+      "company": "Lakeside Journeys",
+      "domain": "lakesidejourneys.example",
+      "industry": "Travel",
+      "size": "70 staff",
+      "city": "Espoo",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://lakesidejourneys.example/team",
+      "found_days_ago": 31,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "ville.korhonen@lakesidejourneys.example",
+          "result": "valid",
+          "checked_days_ago": 30
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Ville,\n\nI saw Lakeside Journeys handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 31
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 11
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vaino Korhonen",
+      "role": "Head of Bookings",
+      "company": "Nordic Pines Travel",
+      "domain": "nordicpinestravel.example",
+      "industry": "Travel",
+      "size": "80 staff",
+      "city": "Tampere",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://nordicpinestravel.example/team",
+      "found_days_ago": 32,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "vaino.korhonen@nordicpinestravel.example",
+          "result": "valid",
+          "checked_days_ago": 31
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Vaino,\n\nI saw Nordic Pines Travel handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 32
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 12
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vilma Korhonen",
+      "role": "Support Team Lead",
+      "company": "Harbour Lights Tours",
+      "domain": "harbourlightstours.example",
+      "industry": "Travel",
+      "size": "90 staff",
+      "city": "Vantaa",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://harbourlightstours.example/team",
+      "found_days_ago": 33,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "vilma.korhonen@harbourlightstours.example",
+          "result": "valid",
+          "checked_days_ago": 32
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Vilma,\n\nI saw Harbour Lights Tours handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 33
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 13
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vesa Korhonen",
+      "role": "Managing Director",
+      "company": "Forest Path Holidays",
+      "domain": "forestpathholidays.example",
+      "industry": "Travel",
+      "size": "100 staff",
+      "city": "Turku",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://forestpathholidays.example/team",
+      "found_days_ago": 34,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "vesa.korhonen@forestpathholidays.example",
+          "result": "valid",
+          "checked_days_ago": 33
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Vesa,\n\nI saw Forest Path Holidays handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 34
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 14
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Viola Korhonen",
+      "role": "Sales Manager",
+      "company": "Midnight Sun Voyages",
+      "domain": "midnightsunvoyages.example",
+      "industry": "Travel",
+      "size": "110 staff",
+      "city": "Oulu",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://midnightsunvoyages.example/team",
+      "found_days_ago": 35,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "viola.korhonen@midnightsunvoyages.example",
+          "result": "valid",
+          "checked_days_ago": 34
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Viola,\n\nI saw Midnight Sun Voyages handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 35
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 10
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Voitto Korhonen",
+      "role": "Office Manager",
+      "company": "Blueberry Bus Tours",
+      "domain": "blueberrybustours.example",
+      "industry": "Travel",
+      "size": "120 staff",
+      "city": "Jyvaskyla",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://blueberrybustours.example/team",
+      "found_days_ago": 36,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "voitto.korhonen@blueberrybustours.example",
+          "result": "valid",
+          "checked_days_ago": 35
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Voitto,\n\nI saw Blueberry Bus Tours handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 36
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 11
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Veera Laine",
+      "role": "Customer Service Manager",
+      "company": "Aurora Trails",
+      "domain": "auroratrails.example",
+      "industry": "Travel",
+      "size": "130 staff",
+      "city": "Helsinki",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://auroratrails.example/team",
+      "found_days_ago": 37,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "veera.laine@auroratrails.example",
+          "result": "valid",
+          "checked_days_ago": 36
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Veera,\n\nI saw Aurora Trails handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 37
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 12
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Ville Laine",
+      "role": "Operations Lead",
+      "company": "Lakeside Journeys",
+      "domain": "lakesidejourneys.example",
+      "industry": "Travel",
+      "size": "60 staff",
+      "city": "Espoo",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://lakesidejourneys.example/team",
+      "found_days_ago": 38,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "ville.laine@lakesidejourneys.example",
+          "result": "valid",
+          "checked_days_ago": 37
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Ville,\n\nI saw Lakeside Journeys handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 38
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 13
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vaino Laine",
+      "role": "Head of Bookings",
+      "company": "Nordic Pines Travel",
+      "domain": "nordicpinestravel.example",
+      "industry": "Travel",
+      "size": "70 staff",
+      "city": "Tampere",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://nordicpinestravel.example/team",
+      "found_days_ago": 39,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "vaino.laine@nordicpinestravel.example",
+          "result": "valid",
+          "checked_days_ago": 38
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Vaino,\n\nI saw Nordic Pines Travel handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 39
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 14
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vilma Laine",
+      "role": "Support Team Lead",
+      "company": "Harbour Lights Tours",
+      "domain": "harbourlightstours.example",
+      "industry": "Travel",
+      "size": "80 staff",
+      "city": "Vantaa",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://harbourlightstours.example/team",
+      "found_days_ago": 40,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "vilma.laine@harbourlightstours.example",
+          "result": "valid",
+          "checked_days_ago": 39
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Vilma,\n\nI saw Harbour Lights Tours handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 40
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 10
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vesa Laine",
+      "role": "Managing Director",
+      "company": "Forest Path Holidays",
+      "domain": "forestpathholidays.example",
+      "industry": "Travel",
+      "size": "90 staff",
+      "city": "Turku",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://forestpathholidays.example/team",
+      "found_days_ago": 41,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "vesa.laine@forestpathholidays.example",
+          "result": "valid",
+          "checked_days_ago": 40
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Vesa,\n\nI saw Forest Path Holidays handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 41
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 11
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Viola Laine",
+      "role": "Sales Manager",
+      "company": "Midnight Sun Voyages",
+      "domain": "midnightsunvoyages.example",
+      "industry": "Travel",
+      "size": "100 staff",
+      "city": "Oulu",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://midnightsunvoyages.example/team",
+      "found_days_ago": 42,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "viola.laine@midnightsunvoyages.example",
+          "result": "valid",
+          "checked_days_ago": 41
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Viola,\n\nI saw Midnight Sun Voyages handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 42
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 12
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Voitto Laine",
+      "role": "Office Manager",
+      "company": "Blueberry Bus Tours",
+      "domain": "blueberrybustours.example",
+      "industry": "Travel",
+      "size": "110 staff",
+      "city": "Jyvaskyla",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://blueberrybustours.example/team",
+      "found_days_ago": 43,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "voitto.laine@blueberrybustours.example",
+          "result": "valid",
+          "checked_days_ago": 42
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Voitto,\n\nI saw Blueberry Bus Tours handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 43
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 13
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Veera Nieminen",
+      "role": "Customer Service Manager",
+      "company": "Aurora Trails",
+      "domain": "auroratrails.example",
+      "industry": "Travel",
+      "size": "120 staff",
+      "city": "Helsinki",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://auroratrails.example/team",
+      "found_days_ago": 44,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "veera.nieminen@auroratrails.example",
+          "result": "valid",
+          "checked_days_ago": 43
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Veera,\n\nI saw Aurora Trails handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 44
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 14
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Ville Nieminen",
+      "role": "Operations Lead",
+      "company": "Lakeside Journeys",
+      "domain": "lakesidejourneys.example",
+      "industry": "Travel",
+      "size": "130 staff",
+      "city": "Espoo",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://lakesidejourneys.example/team",
+      "found_days_ago": 30,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "ville.nieminen@lakesidejourneys.example",
+          "result": "valid",
+          "checked_days_ago": 29
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Ville,\n\nI saw Lakeside Journeys handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 30
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 10
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vaino Nieminen",
+      "role": "Head of Bookings",
+      "company": "Nordic Pines Travel",
+      "domain": "nordicpinestravel.example",
+      "industry": "Travel",
+      "size": "60 staff",
+      "city": "Tampere",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://nordicpinestravel.example/team",
+      "found_days_ago": 31,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "vaino.nieminen@nordicpinestravel.example",
+          "result": "valid",
+          "checked_days_ago": 30
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Vaino,\n\nI saw Nordic Pines Travel handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 31
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 11
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vilma Nieminen",
+      "role": "Support Team Lead",
+      "company": "Harbour Lights Tours",
+      "domain": "harbourlightstours.example",
+      "industry": "Travel",
+      "size": "70 staff",
+      "city": "Vantaa",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://harbourlightstours.example/team",
+      "found_days_ago": 32,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "vilma.nieminen@harbourlightstours.example",
+          "result": "valid",
+          "checked_days_ago": 31
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Vilma,\n\nI saw Harbour Lights Tours handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 32
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 12
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vesa Nieminen",
+      "role": "Managing Director",
+      "company": "Forest Path Holidays",
+      "domain": "forestpathholidays.example",
+      "industry": "Travel",
+      "size": "80 staff",
+      "city": "Turku",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://forestpathholidays.example/team",
+      "found_days_ago": 33,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "vesa.nieminen@forestpathholidays.example",
+          "result": "valid",
+          "checked_days_ago": 32
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Vesa,\n\nI saw Forest Path Holidays handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 33
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 13
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Viola Nieminen",
+      "role": "Sales Manager",
+      "company": "Midnight Sun Voyages",
+      "domain": "midnightsunvoyages.example",
+      "industry": "Travel",
+      "size": "90 staff",
+      "city": "Oulu",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://midnightsunvoyages.example/team",
+      "found_days_ago": 34,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "viola.nieminen@midnightsunvoyages.example",
+          "result": "valid",
+          "checked_days_ago": 33
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Viola,\n\nI saw Midnight Sun Voyages handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 34
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 14
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Voitto Nieminen",
+      "role": "Office Manager",
+      "company": "Blueberry Bus Tours",
+      "domain": "blueberrybustours.example",
+      "industry": "Travel",
+      "size": "100 staff",
+      "city": "Jyvaskyla",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://blueberrybustours.example/team",
+      "found_days_ago": 35,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "voitto.nieminen@blueberrybustours.example",
+          "result": "valid",
+          "checked_days_ago": 34
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Voitto,\n\nI saw Blueberry Bus Tours handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 35
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 10
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Veera Makinen",
+      "role": "Customer Service Manager",
+      "company": "Aurora Trails",
+      "domain": "auroratrails.example",
+      "industry": "Travel",
+      "size": "110 staff",
+      "city": "Helsinki",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://auroratrails.example/team",
+      "found_days_ago": 36,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "veera.makinen@auroratrails.example",
+          "result": "valid",
+          "checked_days_ago": 35
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Veera,\n\nI saw Aurora Trails handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 36
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 11
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Ville Makinen",
+      "role": "Operations Lead",
+      "company": "Lakeside Journeys",
+      "domain": "lakesidejourneys.example",
+      "industry": "Travel",
+      "size": "120 staff",
+      "city": "Espoo",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://lakesidejourneys.example/team",
+      "found_days_ago": 37,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "ville.makinen@lakesidejourneys.example",
+          "result": "valid",
+          "checked_days_ago": 36
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Ville,\n\nI saw Lakeside Journeys handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 37
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 12
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vaino Makinen",
+      "role": "Head of Bookings",
+      "company": "Nordic Pines Travel",
+      "domain": "nordicpinestravel.example",
+      "industry": "Travel",
+      "size": "130 staff",
+      "city": "Tampere",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://nordicpinestravel.example/team",
+      "found_days_ago": 38,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "vaino.makinen@nordicpinestravel.example",
+          "result": "valid",
+          "checked_days_ago": 37
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Vaino,\n\nI saw Nordic Pines Travel handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 38
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 13
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vilma Makinen",
+      "role": "Support Team Lead",
+      "company": "Harbour Lights Tours",
+      "domain": "harbourlightstours.example",
+      "industry": "Travel",
+      "size": "60 staff",
+      "city": "Vantaa",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://harbourlightstours.example/team",
+      "found_days_ago": 39,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "vilma.makinen@harbourlightstours.example",
+          "result": "valid",
+          "checked_days_ago": 38
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Vilma,\n\nI saw Harbour Lights Tours handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 39
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 14
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vesa Makinen",
+      "role": "Managing Director",
+      "company": "Forest Path Holidays",
+      "domain": "forestpathholidays.example",
+      "industry": "Travel",
+      "size": "70 staff",
+      "city": "Turku",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://forestpathholidays.example/team",
+      "found_days_ago": 40,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "vesa.makinen@forestpathholidays.example",
+          "result": "valid",
+          "checked_days_ago": 39
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Vesa,\n\nI saw Forest Path Holidays handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 40
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 10
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Viola Makinen",
+      "role": "Sales Manager",
+      "company": "Midnight Sun Voyages",
+      "domain": "midnightsunvoyages.example",
+      "industry": "Travel",
+      "size": "80 staff",
+      "city": "Oulu",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://midnightsunvoyages.example/team",
+      "found_days_ago": 41,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "viola.makinen@midnightsunvoyages.example",
+          "result": "valid",
+          "checked_days_ago": 40
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Viola,\n\nI saw Midnight Sun Voyages handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 41
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 11
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Voitto Makinen",
+      "role": "Office Manager",
+      "company": "Blueberry Bus Tours",
+      "domain": "blueberrybustours.example",
+      "industry": "Travel",
+      "size": "90 staff",
+      "city": "Jyvaskyla",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://blueberrybustours.example/team",
+      "found_days_ago": 42,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "voitto.makinen@blueberrybustours.example",
+          "result": "valid",
+          "checked_days_ago": 41
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Voitto,\n\nI saw Blueberry Bus Tours handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 42
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 12
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Veera Halonen",
+      "role": "Customer Service Manager",
+      "company": "Aurora Trails",
+      "domain": "auroratrails.example",
+      "industry": "Travel",
+      "size": "100 staff",
+      "city": "Helsinki",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://auroratrails.example/team",
+      "found_days_ago": 43,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "veera.halonen@auroratrails.example",
+          "result": "valid",
+          "checked_days_ago": 42
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Veera,\n\nI saw Aurora Trails handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 43
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 13
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Ville Halonen",
+      "role": "Operations Lead",
+      "company": "Lakeside Journeys",
+      "domain": "lakesidejourneys.example",
+      "industry": "Travel",
+      "size": "110 staff",
+      "city": "Espoo",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://lakesidejourneys.example/team",
+      "found_days_ago": 44,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "ville.halonen@lakesidejourneys.example",
+          "result": "valid",
+          "checked_days_ago": 43
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Ville,\n\nI saw Lakeside Journeys handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 44
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 14
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vaino Halonen",
+      "role": "Head of Bookings",
+      "company": "Nordic Pines Travel",
+      "domain": "nordicpinestravel.example",
+      "industry": "Travel",
+      "size": "120 staff",
+      "city": "Tampere",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://nordicpinestravel.example/team",
+      "found_days_ago": 30,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "vaino.halonen@nordicpinestravel.example",
+          "result": "valid",
+          "checked_days_ago": 29
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Vaino,\n\nI saw Nordic Pines Travel handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 30
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 10
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vilma Halonen",
+      "role": "Support Team Lead",
+      "company": "Harbour Lights Tours",
+      "domain": "harbourlightstours.example",
+      "industry": "Travel",
+      "size": "130 staff",
+      "city": "Vantaa",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://harbourlightstours.example/team",
+      "found_days_ago": 31,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "vilma.halonen@harbourlightstours.example",
+          "result": "valid",
+          "checked_days_ago": 30
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Vilma,\n\nI saw Harbour Lights Tours handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 31
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 11
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vesa Halonen",
+      "role": "Managing Director",
+      "company": "Forest Path Holidays",
+      "domain": "forestpathholidays.example",
+      "industry": "Travel",
+      "size": "60 staff",
+      "city": "Turku",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://forestpathholidays.example/team",
+      "found_days_ago": 32,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "vesa.halonen@forestpathholidays.example",
+          "result": "valid",
+          "checked_days_ago": 31
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Vesa,\n\nI saw Forest Path Holidays handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 32
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 12
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Viola Halonen",
+      "role": "Sales Manager",
+      "company": "Midnight Sun Voyages",
+      "domain": "midnightsunvoyages.example",
+      "industry": "Travel",
+      "size": "70 staff",
+      "city": "Oulu",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://midnightsunvoyages.example/team",
+      "found_days_ago": 33,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "viola.halonen@midnightsunvoyages.example",
+          "result": "valid",
+          "checked_days_ago": 32
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Viola,\n\nI saw Midnight Sun Voyages handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 33
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 13
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Voitto Halonen",
+      "role": "Office Manager",
+      "company": "Blueberry Bus Tours",
+      "domain": "blueberrybustours.example",
+      "industry": "Travel",
+      "size": "80 staff",
+      "city": "Jyvaskyla",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://blueberrybustours.example/team",
+      "found_days_ago": 34,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "voitto.halonen@blueberrybustours.example",
+          "result": "valid",
+          "checked_days_ago": 33
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Voitto,\n\nI saw Blueberry Bus Tours handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 34
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 14
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Veera Koskinen",
+      "role": "Customer Service Manager",
+      "company": "Aurora Trails",
+      "domain": "auroratrails.example",
+      "industry": "Travel",
+      "size": "90 staff",
+      "city": "Helsinki",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://auroratrails.example/team",
+      "found_days_ago": 35,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "veera.koskinen@auroratrails.example",
+          "result": "valid",
+          "checked_days_ago": 34
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Veera,\n\nI saw Aurora Trails handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 35
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 10
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Ville Koskinen",
+      "role": "Operations Lead",
+      "company": "Lakeside Journeys",
+      "domain": "lakesidejourneys.example",
+      "industry": "Travel",
+      "size": "100 staff",
+      "city": "Espoo",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://lakesidejourneys.example/team",
+      "found_days_ago": 36,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "ville.koskinen@lakesidejourneys.example",
+          "result": "valid",
+          "checked_days_ago": 35
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Ville,\n\nI saw Lakeside Journeys handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 36
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 11
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vaino Koskinen",
+      "role": "Head of Bookings",
+      "company": "Nordic Pines Travel",
+      "domain": "nordicpinestravel.example",
+      "industry": "Travel",
+      "size": "110 staff",
+      "city": "Tampere",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://nordicpinestravel.example/team",
+      "found_days_ago": 37,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "vaino.koskinen@nordicpinestravel.example",
+          "result": "valid",
+          "checked_days_ago": 36
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Vaino,\n\nI saw Nordic Pines Travel handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 37
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 12
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vilma Koskinen",
+      "role": "Support Team Lead",
+      "company": "Harbour Lights Tours",
+      "domain": "harbourlightstours.example",
+      "industry": "Travel",
+      "size": "120 staff",
+      "city": "Vantaa",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://harbourlightstours.example/team",
+      "found_days_ago": 38,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "vilma.koskinen@harbourlightstours.example",
+          "result": "valid",
+          "checked_days_ago": 37
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Vilma,\n\nI saw Harbour Lights Tours handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 38
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 13
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vesa Koskinen",
+      "role": "Managing Director",
+      "company": "Forest Path Holidays",
+      "domain": "forestpathholidays.example",
+      "industry": "Travel",
+      "size": "130 staff",
+      "city": "Turku",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://forestpathholidays.example/team",
+      "found_days_ago": 39,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "vesa.koskinen@forestpathholidays.example",
+          "result": "valid",
+          "checked_days_ago": 38
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Vesa,\n\nI saw Forest Path Holidays handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 39
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 14
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Viola Koskinen",
+      "role": "Sales Manager",
+      "company": "Midnight Sun Voyages",
+      "domain": "midnightsunvoyages.example",
+      "industry": "Travel",
+      "size": "60 staff",
+      "city": "Oulu",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://midnightsunvoyages.example/team",
+      "found_days_ago": 40,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "viola.koskinen@midnightsunvoyages.example",
+          "result": "valid",
+          "checked_days_ago": 39
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Viola,\n\nI saw Midnight Sun Voyages handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 40
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 10
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Voitto Koskinen",
+      "role": "Office Manager",
+      "company": "Blueberry Bus Tours",
+      "domain": "blueberrybustours.example",
+      "industry": "Travel",
+      "size": "70 staff",
+      "city": "Jyvaskyla",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://blueberrybustours.example/team",
+      "found_days_ago": 41,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "voitto.koskinen@blueberrybustours.example",
+          "result": "valid",
+          "checked_days_ago": 40
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Voitto,\n\nI saw Blueberry Bus Tours handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 41
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 11
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Veera Virtanen",
+      "role": "Customer Service Manager",
+      "company": "Aurora Trails",
+      "domain": "auroratrails.example",
+      "industry": "Travel",
+      "size": "80 staff",
+      "city": "Helsinki",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://auroratrails.example/team",
+      "found_days_ago": 42,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "veera.virtanen@auroratrails.example",
+          "result": "valid",
+          "checked_days_ago": 41
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Veera,\n\nI saw Aurora Trails handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 42
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 12
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Ville Virtanen",
+      "role": "Operations Lead",
+      "company": "Lakeside Journeys",
+      "domain": "lakesidejourneys.example",
+      "industry": "Travel",
+      "size": "90 staff",
+      "city": "Espoo",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://lakesidejourneys.example/team",
+      "found_days_ago": 43,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "ville.virtanen@lakesidejourneys.example",
+          "result": "valid",
+          "checked_days_ago": 42
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Ville,\n\nI saw Lakeside Journeys handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 43
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 13
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vaino Virtanen",
+      "role": "Head of Bookings",
+      "company": "Nordic Pines Travel",
+      "domain": "nordicpinestravel.example",
+      "industry": "Travel",
+      "size": "100 staff",
+      "city": "Tampere",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://nordicpinestravel.example/team",
+      "found_days_ago": 44,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "vaino.virtanen@nordicpinestravel.example",
+          "result": "valid",
+          "checked_days_ago": 43
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Vaino,\n\nI saw Nordic Pines Travel handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 44
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 14
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vilma Virtanen",
+      "role": "Support Team Lead",
+      "company": "Harbour Lights Tours",
+      "domain": "harbourlightstours.example",
+      "industry": "Travel",
+      "size": "110 staff",
+      "city": "Vantaa",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://harbourlightstours.example/team",
+      "found_days_ago": 30,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "vilma.virtanen@harbourlightstours.example",
+          "result": "valid",
+          "checked_days_ago": 29
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Vilma,\n\nI saw Harbour Lights Tours handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 30
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 10
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vesa Virtanen",
+      "role": "Managing Director",
+      "company": "Forest Path Holidays",
+      "domain": "forestpathholidays.example",
+      "industry": "Travel",
+      "size": "120 staff",
+      "city": "Turku",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://forestpathholidays.example/team",
+      "found_days_ago": 31,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "vesa.virtanen@forestpathholidays.example",
+          "result": "valid",
+          "checked_days_ago": 30
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Vesa,\n\nI saw Forest Path Holidays handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 31
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 11
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Viola Virtanen",
+      "role": "Sales Manager",
+      "company": "Midnight Sun Voyages",
+      "domain": "midnightsunvoyages.example",
+      "industry": "Travel",
+      "size": "130 staff",
+      "city": "Oulu",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://midnightsunvoyages.example/team",
+      "found_days_ago": 32,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "viola.virtanen@midnightsunvoyages.example",
+          "result": "valid",
+          "checked_days_ago": 31
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Viola,\n\nI saw Midnight Sun Voyages handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 32
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 12
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Voitto Virtanen",
+      "role": "Office Manager",
+      "company": "Blueberry Bus Tours",
+      "domain": "blueberrybustours.example",
+      "industry": "Travel",
+      "size": "60 staff",
+      "city": "Jyvaskyla",
+      "country": "Finland",
+      "source_label": "Company team page",
+      "source_url": "https://blueberrybustours.example/team",
+      "found_days_ago": 33,
+      "routes": [
+        {
+          "kind": "email",
+          "value": "voitto.virtanen@blueberrybustours.example",
+          "result": "valid",
+          "checked_days_ago": 32
+        }
+      ],
+      "signals": [],
+      "leads": [
+        {
+          "bet": "travel",
+          "actions": [
+            {
+              "kind": "first",
+              "body": "Hi Voitto,\n\nI saw Blueberry Bus Tours handles booking changes by email and phone. Is the support team answering the same questions each week?\n\nI build tools that suggest answers for staff to approve.\n\nWould a short call help?",
+              "fact_text": "handles booking changes by email and phone",
+              "days_ago": 33
+            },
+            {
+              "kind": "lost",
+              "reason": "No response",
+              "days_ago": 13
+            }
+          ]
+        }
+      ]
     }
   ]
 }
