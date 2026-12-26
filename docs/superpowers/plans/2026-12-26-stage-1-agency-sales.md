@@ -331,7 +331,8 @@ Field names above are examples. Task 12 records the real ones from the Treg cata
 
 - `for_each` is `bet`, `company` or `person`. `company` means the companies linked to this bet in `campaign_companies`, leaving out do-not-contact domains. A company that a step saves is linked to the bet, even when it was already known. `person` means the people with a lead in this bet, except those whose fit is `no`. A step that saves `email` leaves out people who already have one. A step that saves `email_check` leaves out people with no unchecked address.
 - A person that a step saves gets a Not ready lead in this bet, with fit `maybe`.
-- Body values may use `{bet.*}`, `{company.name}`, `{company.domain}`, `{person.name}` and `{person.email}`. A row with an empty value is skipped.
+- Body values may use `{bet.*}`, `{company.name}`, `{company.domain}`, `{person.name}` and `{person.email}`. A row with an empty value is skipped. A value that is only `{bet.countries}` becomes a list of country names, and is allowed in a POST body only.
+- A signal without a date or an https link is not saved; it counts as unmapped. A recipe may not use a source that returns no dates. For a date with a time, keep the date. When `label` is not mapped, use the step's optional `label` text.
 - Paths are JSON pointers into `Reply.result`, which is the `result` object that `treg` prints. Without `list`, `map` reads that object itself.
 - For `company`, `map` may have `name`, `domain`, `industry`, `size`, `city` and `country`. For `person`: `name`, `role`, `city`, `country` and `url`, the source link. For `signal`: `fact`, `label`, `url` and `dated_on`.
 - For `email`, `map` has `email`. For `email_check`, `map` has `result`. An empty list or a null value there means the lookup is `empty`.
@@ -561,7 +562,8 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 - [ ] `run` checks the budget before each call: money spent, plus the caps of pending and held lookups, plus this cap, must not exceed the approved total.
 - [ ] Save the lookup as `pending` and commit before calling. The key is the SHA-256 of campaign, method, endpoint, body and, for signals, the date.
 - [ ] Save results and mark the lookup `done` in one transaction. Skip people and domains with a do-not-contact entry before spending on them.
-- [ ] Convert country codes from Treg to the English names used by the country rules; an unrecognised value is kept as given and stays blocked.
+- [ ] Convert country codes from Treg to the English names used by the country rules; an unrecognised value is kept as given and stays blocked. A person without a country is saved with an empty one and stays blocked until someone fills it in; do not copy the company's country.
+- [ ] Map check results to our own words: `accept_all` and `catch-all` are `catch_all`. Any word not known is `unknown`, never `valid`.
 - [ ] Rows that fail to map are counted and reported. They never stop the rest.
 - [ ] Gate: `cargo test --test guard_treg && cargo clippy -- -D warnings`
 
