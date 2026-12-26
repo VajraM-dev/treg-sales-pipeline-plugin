@@ -20,17 +20,86 @@ async function start() {
   const requests = []; // every POST and DELETE: { method, path, body }
   const history = []; // snapshots for undo
   let origin = '';
+  db.leads = {};
+  for (const l of LISTS.flatMap(k => db.today[k])) db.leads[l.lead_id] = JSON.parse(JSON.stringify(l));
 
   const snapshot = () => history.push(JSON.stringify(db));
   const leads = () => LISTS.flatMap(k => db.today[k]);
   const dropLeads = test => { for (const k of LISTS) db.today[k] = db.today[k].filter(l => !test(l)); };
   const person = id => db.contacts.people.find(p => p.person_id === id);
+  const fail = message => ({ __fail: message });
+
+  function synthesizeLead(id) {
+    const card = db.board.cards.find(c => c.lead_id === id) || null;
+    let holder = null;
+    let summary = null;
+    if (db.contact && Array.isArray(db.contact.leads)) {
+      summary = db.contact.leads.find(l => l.lead_id === id) || null;
+      if (summary) holder = db.contact;
+    }
+    if (!card && !summary) return null;
+    const personId = card ? card.person_id : holder.person_id;
+    const row = person(personId) || {};
+    const name = card ? card.name : row.name || '';
+    const status = card ? card.status : summary.status;
+    const emailRoute = holder ? (holder.routes || []).find(r => r.kind === 'email') : null;
+    const summaryMessage = summary ? summary.message : null;
+    const body = summaryMessage && typeof summaryMessage === 'object' ? summaryMessage.body
+      : (typeof summaryMessage === 'string' ? summaryMessage : `Saved message for ${name}.`);
+    const message = summary && summary.has_message ? {
+      kind: status === 'replied' ? 'answer'
+        : (status === 'waiting' || status === 'closed' ? 'followup' : 'first'),
+      body,
+      fact_text: '',
+      footer: []
+    } : null;
+    return {
+      lead_id: id,
+      person_id: personId,
+      campaign_id: summary ? summary.campaign_id : null,
+      bet: summary ? summary.bet : (card ? card.bet : ''),
+      name,
+      role: row.role || '',
+      company: card ? card.company : row.company || '',
+      city: card ? card.city : row.city || '',
+      country: row.country || '',
+      status,
+      status_since: card ? card.status_since : '2027-01-01',
+      line: card ? card.next_step : '',
+      next_step: card ? card.next_step : '',
+      due_on: null,
+      missing: card ? card.missing : null,
+      fit: 'yes',
+      fit_reason: '',
+      why_person: '',
+      guess: '',
+      signal: null,
+      reason_now: false,
+      routes: holder ? holder.routes || [] : [],
+      email: emailRoute ? emailRoute.value : null,
+      reply: null,
+      message,
+      checks: [],
+      close_reason: null,
+      deal_minor: null,
+      deal_currency: null,
+      history: []
+    };
+  }
+
+  function leadFor(id) {
+    const live = leads().find(l => l.lead_id === id);
+    if (live) return live;
+    if (db.leads && db.leads[id]) return db.leads[id];
+    return synthesizeLead(id);
+  }
 
   function contact(id) {
     if (id === db.contact.person_id) return db.contact;
     const row = person(id);
     if (!row) return null;
-    const lead = leads().find(l => l.person_id === id);
+    const lead = leads().find(l => l.person_id === id) ||
+      (db.leads ? Object.values(db.leads).find(l => l.person_id === id) : null);
     return {
       ...row, domain: null, fit: null, fit_reason: '', routes: lead ? lead.routes : [], signals: [],
       source_label: '', source_url: '', found_on: '', opted_out_on: null, warning: null, history: [],
@@ -57,6 +126,9 @@ async function start() {
       const row = person(card.person_id);
       if (row) row.state = to;
     }
+    const live = leads().find(l => l.lead_id === id);
+    if (live) db.leads[id] = { ...JSON.parse(JSON.stringify(live)), status: to };
+    else if (db.leads[id]) db.leads[id].status = to;
     dropLeads(l => l.lead_id === id);
   }
 
@@ -71,11 +143,12 @@ async function start() {
       if (p === '/api/bets') return db.bets;
       if (p === '/api/contacts') return contacts(url.searchParams);
       if ((m = p.match(/^\/api\/contacts\/(\d+)$/))) return contact(Number(m[1])) || undefined;
+      if ((m = p.match(/^\/api\/leads\/(\d+)$/))) return leadFor(Number(m[1])) || undefined;
       return undefined;
     }
     if (p === '/api/undo') {
       const last = history.pop();
-      if (!last) return 'Nothing to undo.';
+      if (!last) return fail('There is nothing to undo.');
       const revision = db.state.revision;
       Object.assign(db, JSON.parse(last));
       db.state.revision = revision + 1;
@@ -83,7 +156,22 @@ async function start() {
     }
     snapshot();
     db.state.revision += 1;
-    if (p === '/api/requests') return {};
+    if (p === '/api/requests') {
+      const b = body || {};
+      const maxId = (db.state.requests || []).reduce((high, r) => Math.max(high, Number(r.id) || 0), 0);
+      const pid = b.person_id == null ? null : b.person_id;
+      const cid = b.campaign_id == null ? null : b.campaign_id;
+      const row = pid == null ? null : person(pid);
+      const betRow = cid == null || !db.bets || !db.bets.bets
+        ? null : db.bets.bets.find(x => x.campaign_id === cid);
+      if (!Array.isArray(db.state.requests)) db.state.requests = [];
+      db.state.requests.unshift({
+        id: maxId + 1, action: b.action || 'custom', person_id: pid,
+        person: row ? row.name : null, campaign_id: cid, bet: betRow ? betRow.title : null,
+        text: b.text || '', state: 'waiting', result: null, created_at: '2027-01-12T09:00:00Z'
+      });
+      return {};
+    }
     if (p === '/api/profile') {
       db.state.profile = db.state.profiles.find(x => x.id === body.id);
       return {};
@@ -93,7 +181,10 @@ async function start() {
       if (m[2] === 'status') move(id, body.to);
       else if (m[2] === 'sent') move(id, 'waiting');
       else if (m[2] === 'skip') dropLeads(l => l.lead_id === id);
-      else for (const l of leads()) if (l.lead_id === id) l.message.body = body.body;
+      else {
+        for (const l of leads()) if (l.lead_id === id) l.message.body = body.body;
+        if (db.leads[id] && db.leads[id].message) db.leads[id].message.body = body.body;
+      }
       return {};
     }
     if ((m = p.match(/^\/api\/contacts\/(\d+)(?:\/(bet|optout|bounce))?$/))) {
@@ -139,7 +230,9 @@ async function start() {
           requests.push({ method: req.method, path: url.pathname, body });
         }
         const data = handle(req.method, url, body);
-        return data === undefined ? json(404, null, 'Not found.') : json(200, data);
+        if (data === undefined) return json(404, null, 'Not found.');
+        if (data && data.__fail) return json(409, null, data.__fail);
+        return json(200, data);
       }
       const file = path.join(WEB, url.pathname === '/' ? 'index.html' : path.basename(url.pathname));
       fs.readFile(file, (err, content) => err
