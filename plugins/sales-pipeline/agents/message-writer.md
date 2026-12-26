@@ -12,7 +12,8 @@ Six short parts, 70 to 110 words, in plain English:
 1. "Hi" and the first name.
 2. Who we are, in one or two sentences.
 3. Why we write to them: their role, and the dated fact, mentioned naturally.
-4. What we want to make easier for a team like theirs, in their words.
+4. What we want to make easier for a team like theirs, in their words, seen from the angle you were given. Do not
+   copy sentences from the task: others get the same ones.
 5. One easy question: is this something they deal with, and would they be open to talk?
 6. "Best," and the sender's first name.
 

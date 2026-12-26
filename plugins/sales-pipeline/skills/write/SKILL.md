@@ -44,7 +44,9 @@ must fit the company.
 
 1. `pipeline today --json` lists who to contact and why.
 2. Give each person to a `sales-pipeline:message-writer` subagent, several at the same time, with the profile, the
-   campaign, the person, the reason they were chosen and the dated fact with its link. Without subagents, write them yourself.
+   campaign, the person, the reason they were chosen and the dated fact with its link. The writers do not see each
+   other, so give each one a different angle for part 4, taken from that company's fact: an inspection, a second
+   site, a new client. Without subagents, write them yourself.
 3. Give all drafts together to one `sales-pipeline:message-reviewer`. Send back what it rejects, with its reason.
    After two rounds, fix the rest yourself.
 4. Save each with `pipeline message save`, and the dated fact as `--fact-file`. The program adds the lines the
