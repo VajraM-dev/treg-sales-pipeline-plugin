@@ -1,7 +1,7 @@
 # Sales Pipeline 2.0: design
 
 Date: 2026-12-26
-Status: awaiting review
+Status: approved
 Licence: MIT
 
 ## 1. Purpose
@@ -84,7 +84,7 @@ Data goes in the operating system's standard application data folder, in one dat
 
 A **bet** states the kind of company, the problem, the person who owns it, the offer, and the countries in order of priority. Proof is an optional text field. Drafting works when it is empty, and the message then makes no claim of past results.
 
-A company or person is stored once per profile and can appear in many campaigns over time. Only one lead per company may be active at once in a profile. When that lead closes, the company is free for another bet. If another profile on the same computer has an active lead at the company, the user sees a warning.
+A company or person is stored once per profile and can appear in many campaigns over time. Only one lead per company may be active at once in a profile, where active means Ready, Waiting, Replied, Meeting or Snoozed. Colleagues found at the same company stay Not ready until that lead closes. The company is then free for another bet. If another profile on the same computer has an active lead at the company, the user sees a warning.
 
 ### Fit and timing
 
