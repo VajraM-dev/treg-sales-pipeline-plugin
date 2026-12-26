@@ -1,11 +1,23 @@
 use jiff::civil::Date;
 
 use crate::Result;
-use crate::model::{BetView, BetsView, BudgetView, CampaignState, NewBet};
-use crate::store::Store;
+use crate::error::{Error, Kind};
+use crate::model::*;
+use crate::store::{Store, lookups, profiles};
+
+use super::{bet_view, budget_view, campaign_or_err, now, profile_or_err, record_event, usage};
 
 pub fn bets(s: &mut Store, profile: i64) -> Result<BetsView> {
-    todo!()
+    let conn = s.read();
+    profile_or_err(conn, profile)?;
+    let mut views = Vec::new();
+    for campaign in profiles::campaigns(conn, profile)? {
+        views.push(bet_view(conn, &campaign)?);
+    }
+    Ok(BetsView {
+        bets: views,
+        opportunities: profiles::opportunities(conn, profile)?,
+    })
 }
 
 /// `via` records how the person approved it: the dashboard, or their own words.
@@ -15,17 +27,105 @@ pub fn approve_budget(
     micro: i64,
     via: &str,
 ) -> Result<BudgetView> {
-    todo!()
+    if micro <= 0 {
+        return Err(usage("Approve a positive amount."));
+    }
+    s.write(|tx| {
+        let campaign = campaign_or_err(tx, campaign_id)?;
+        lookups::insert_budget(
+            tx,
+            &Budget {
+                id: 0,
+                campaign_id,
+                limit_micro: micro,
+                approved_via: via.to_string(),
+                approved_at: now(),
+            },
+        )?;
+        record_event(
+            tx,
+            campaign.profile_id,
+            None,
+            None,
+            EventKind::Budget,
+            "Budget approved.",
+            None,
+        )?;
+        budget_view(tx, campaign_id)?
+            .ok_or_else(|| Error::new(Kind::Failure, "storage", "The budget could not be read."))
+    })
 }
 
 /// The new bet is only suggested until a person starts it.
 pub fn create_bet(s: &mut Store, profile: i64, new: NewBet) -> Result<BetView> {
-    todo!()
+    let title = new.title.trim().to_string();
+    if title.is_empty() {
+        return Err(usage("Enter a title for the bet."));
+    }
+    s.write(|tx| {
+        profile_or_err(tx, profile)?;
+        if profiles::campaign_by_title(tx, profile, &title)?.is_some() {
+            return Err(usage("A bet with that title already exists."));
+        }
+        let campaign = Campaign {
+            id: 0,
+            profile_id: profile,
+            kind: CampaignKind::Bet,
+            title,
+            state: CampaignState::Suggested,
+            segment: new.segment,
+            problem: new.problem,
+            buyer: new.buyer,
+            offer: new.offer,
+            proof: new.proof,
+            countries: new.countries,
+            evidence: new.evidence,
+            created_at: now(),
+        };
+        let id = profiles::insert_campaign(tx, &campaign)?;
+        record_event(
+            tx,
+            profile,
+            None,
+            None,
+            EventKind::Bet,
+            "Created a bet.",
+            None,
+        )?;
+        let saved = campaign_or_err(tx, id)?;
+        bet_view(tx, &saved)
+    })
 }
 
 /// Running needs an approved budget.
 pub fn set_bet_state(s: &mut Store, campaign_id: i64, state: CampaignState) -> Result<BetView> {
-    todo!()
+    s.write(|tx| {
+        let mut campaign = campaign_or_err(tx, campaign_id)?;
+        if state == CampaignState::Running && lookups::latest_budget(tx, campaign_id)?.is_none() {
+            return Err(Error::new(
+                Kind::NeedsPerson,
+                "budget_missing",
+                "Approve a budget before starting this bet.",
+            ));
+        }
+        campaign.state = state;
+        profiles::update_campaign(tx, &campaign)?;
+        let text = match state {
+            CampaignState::Suggested => "Bet suggested.",
+            CampaignState::Running => "Bet started.",
+            CampaignState::Stopped => "Bet stopped.",
+        };
+        record_event(
+            tx,
+            campaign.profile_id,
+            None,
+            None,
+            EventKind::Bet,
+            text,
+            None,
+        )?;
+        bet_view(tx, &campaign)
+    })
 }
 
 pub fn add_opportunity(
@@ -35,5 +135,27 @@ pub fn add_opportunity(
     url: &str,
     dated_on: Date,
 ) -> Result<()> {
-    todo!()
+    s.write(|tx| {
+        profile_or_err(tx, profile)?;
+        profiles::insert_opportunity(
+            tx,
+            &Opportunity {
+                id: 0,
+                profile_id: profile,
+                text: text.to_string(),
+                url: url.to_string(),
+                dated_on,
+            },
+        )?;
+        record_event(
+            tx,
+            profile,
+            None,
+            None,
+            EventKind::Note,
+            "Added an opportunity.",
+            None,
+        )?;
+        Ok(())
+    })
 }
