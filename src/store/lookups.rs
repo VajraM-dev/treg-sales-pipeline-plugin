@@ -208,9 +208,11 @@ pub fn update_lookup(tx: &Transaction, lookup: &Lookup) -> Result<()> {
     Ok(())
 }
 
+// Imported charges are history from the old app, so they do not use up a budget approved here.
 pub fn charged_micro(conn: &Connection, campaign_id: i64) -> Result<i64> {
     Ok(conn.query_row(
-        "SELECT COALESCE(SUM(charged_micro), 0) FROM lookups WHERE campaign_id = ?1",
+        "SELECT COALESCE(SUM(charged_micro), 0) FROM lookups
+         WHERE campaign_id = ?1 AND recipe != 'import'",
         [campaign_id],
         |r| r.get(0),
     )?)
@@ -219,7 +221,7 @@ pub fn charged_micro(conn: &Connection, campaign_id: i64) -> Result<i64> {
 pub fn reserved_micro(conn: &Connection, campaign_id: i64) -> Result<i64> {
     Ok(conn.query_row(
         "SELECT COALESCE(SUM(cap_micro), 0) FROM lookups
-         WHERE campaign_id = ?1 AND state IN ('pending', 'held')",
+         WHERE campaign_id = ?1 AND recipe != 'import' AND state IN ('pending', 'held')",
         [campaign_id],
         |r| r.get(0),
     )?)
@@ -340,5 +342,83 @@ mod tests {
             lookup_id
         );
         assert_eq!(lookups(s.read(), campaign_id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn imported_lookups_do_not_use_up_a_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pipeline.db");
+        let mut s = Store::open(&path).unwrap();
+        let campaign_id = s
+            .write(|tx| {
+                let profile_id = insert_profile(
+                    tx,
+                    &Profile {
+                        id: 0,
+                        name: "Studio".into(),
+                        kind: ProfileKind::Agency,
+                        sender_name: String::new(),
+                        signature: String::new(),
+                        postal_address: String::new(),
+                        weekly_target: 20,
+                        calendar_url: None,
+                        is_current: true,
+                    },
+                )?;
+                let campaign_id = insert_campaign(
+                    tx,
+                    &Campaign {
+                        id: 0,
+                        profile_id,
+                        kind: CampaignKind::Bet,
+                        title: "Orders".into(),
+                        state: CampaignState::Suggested,
+                        segment: String::new(),
+                        problem: String::new(),
+                        buyer: String::new(),
+                        offer: String::new(),
+                        proof: String::new(),
+                        countries: Vec::new(),
+                        evidence: String::new(),
+                        created_at: Timestamp::now(),
+                    },
+                )?;
+                for (idem_key, recipe, cap_micro, charged_micro, state) in [
+                    ("old-1", "import", 500_000, Some(300_000), LookupState::Held),
+                    (
+                        "new-1",
+                        "find_people",
+                        100_000,
+                        Some(10_000),
+                        LookupState::Done,
+                    ),
+                    ("new-2", "find_people", 20_000, None, LookupState::Pending),
+                ] {
+                    insert_lookup(
+                        tx,
+                        &Lookup {
+                            id: 0,
+                            campaign_id,
+                            recipe: recipe.into(),
+                            step: "step".into(),
+                            endpoint: "example.endpoint".into(),
+                            idem_key: idem_key.into(),
+                            request_json: value!({}),
+                            cap_micro,
+                            charged_micro,
+                            state,
+                            call_id: None,
+                            company_id: None,
+                            person_id: None,
+                            result_json: None,
+                            at: Timestamp::now(),
+                        },
+                    )?;
+                }
+                Ok(campaign_id)
+            })
+            .unwrap();
+        assert_eq!(charged_micro(s.read(), campaign_id).unwrap(), 10_000);
+        assert_eq!(reserved_micro(s.read(), campaign_id).unwrap(), 20_000);
     }
 }

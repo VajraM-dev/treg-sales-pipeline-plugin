@@ -3,15 +3,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use hmac::{Hmac, KeyInit, Mac};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use serde::Serialize;
 use serde_json::{Value, json};
+use sha2::Sha256;
 
 use crate::model::*;
-use crate::rules::{self, CountryRules};
+use crate::rules;
 use crate::store::{Store, suppression};
 use crate::{Error, Kind, Result};
 
@@ -85,10 +87,7 @@ fn field_text(value: &Value, key: &str) -> String {
 }
 
 fn field_date(value: &Value, key: &str) -> Option<Date> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .and_then(parse_date)
+    value.get(key).and_then(Value::as_str).and_then(parse_date)
 }
 
 fn text_list(value: Option<&Value>) -> Vec<String> {
@@ -108,8 +107,7 @@ fn text_list(value: Option<&Value>) -> Vec<String> {
 
 fn old_domain(value: &str) -> String {
     let raw = value.trim();
-    rules::normalize_domain(raw)
-        .unwrap_or_else(|_| raw.trim_end_matches('.').to_ascii_lowercase())
+    rules::normalize_domain(raw).unwrap_or_else(|_| raw.trim_end_matches('.').to_ascii_lowercase())
 }
 
 fn history_entries(record: &Value) -> Vec<&Value> {
@@ -141,6 +139,58 @@ fn touches(record: &Value) -> i64 {
         .and_then(Value::as_i64)
         .unwrap_or(0)
         .max(0)
+}
+
+fn old_hash(salt: &[u8], value: &str) -> Option<String> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(salt).ok()?;
+    mac.update(value.trim().to_lowercase().as_bytes());
+    let bytes = mac.finalize().into_bytes();
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes.iter() {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 15) as usize] as char);
+    }
+    Some(out)
+}
+
+fn suppression_kind(tx: &Transaction, values: &[&str]) -> Result<Option<SuppressionKind>> {
+    let salts = suppression::salts(tx)?;
+    let mut bounced = false;
+    for value in values {
+        if value.trim().is_empty() {
+            continue;
+        }
+        for salt in &salts {
+            let Some(key) = old_hash(&salt.value, value) else {
+                continue;
+            };
+            let kind: Option<SuppressionKind> = tx
+                .query_row(
+                    "SELECT kind FROM suppressions WHERE key_hash = ?1",
+                    [&key],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match kind {
+                Some(SuppressionKind::OptOut) => return Ok(Some(SuppressionKind::OptOut)),
+                Some(SuppressionKind::Bounce) => bounced = true,
+                None => {}
+            }
+        }
+    }
+    Ok(bounced.then_some(SuppressionKind::Bounce))
+}
+
+fn active_rank(status: Status) -> Option<u8> {
+    match status {
+        Status::Meeting => Some(5),
+        Status::Replied => Some(4),
+        Status::Waiting => Some(3),
+        Status::Snoozed => Some(2),
+        Status::Ready => Some(1),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Default)]
@@ -242,7 +292,9 @@ fn load_registry(from: &Path) -> Result<OldRegistry> {
         .prepare("SELECT id, value FROM salt ORDER BY id")
         .map_err(|_| registry_error())?;
     let salts = salt_stmt
-        .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)))
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })
         .map_err(|_| registry_error())?
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|_| registry_error())?;
@@ -289,8 +341,7 @@ fn load_crm(campaign_dir: &Path) -> Result<(Vec<OldAccount>, Vec<OldResearch>)> 
         .map_err(|_| folder_error())?;
     let mut accounts = Vec::new();
     for (domain, record_text) in account_rows {
-        let record: Value =
-            serde_json::from_str(&record_text).map_err(|_| folder_error())?;
+        let record: Value = serde_json::from_str(&record_text).map_err(|_| folder_error())?;
         if !record.is_object() {
             return Err(folder_error());
         }
@@ -399,9 +450,7 @@ fn load(from: &Path) -> Result<OldData> {
             }
             let config_profile = field_text(&value, "profile");
             if profile == "music" || config_profile == "music" {
-                music.push(format!(
-                    "{profile}/{slug} is available in a later version."
-                ));
+                music.push(format!("{profile}/{slug} is available in a later version."));
                 continue;
             }
             let config = parse_config(&value, &profile, &slug);
@@ -436,6 +485,8 @@ struct PersonSpec {
     email: String,
     verification: String,
     verified_date: Option<Date>,
+    city: String,
+    country: String,
     source_url: String,
     source_label: String,
     is_main: bool,
@@ -473,6 +524,8 @@ fn parse_person(item: &Value, raw: &Value, is_main: bool) -> Option<PersonSpec> 
         email: field_text(item, "email").to_ascii_lowercase(),
         verification: field_text(item, "verification"),
         verified_date: field_date(item, "verified_date"),
+        city: field_text(item, "city"),
+        country: field_text(item, "country"),
         source_url,
         source_label,
         is_main,
@@ -492,6 +545,12 @@ fn merge_person(into: &mut PersonSpec, from: PersonSpec) {
     if into.verified_date.is_none() {
         into.verified_date = from.verified_date;
     }
+    if into.city.is_empty() {
+        into.city = from.city;
+    }
+    if into.country.is_empty() {
+        into.country = from.country;
+    }
     if into.source_url.is_empty() {
         into.source_url = from.source_url;
     }
@@ -504,9 +563,9 @@ fn merge_person(into: &mut PersonSpec, from: PersonSpec) {
 fn account_people(raw: &Value) -> Vec<PersonSpec> {
     let mut people = Vec::new();
     let has_top = !field_text(raw, "contact").is_empty();
-    if has_top
-        && let Some(person) = parse_person(raw, raw, true)
-    {
+    if has_top && let Some(mut person) = parse_person(raw, raw, true) {
+        person.city.clear();
+        person.country.clear();
         people.push(person);
     }
     if let Some(items) = raw.get("contacts").and_then(Value::as_array) {
@@ -529,7 +588,9 @@ fn account_people(raw: &Value) -> Vec<PersonSpec> {
     }
     if has_top {
         for person in &mut people {
-            person.is_main = person.name.eq_ignore_ascii_case(&field_text(raw, "contact"));
+            person.is_main = person
+                .name
+                .eq_ignore_ascii_case(&field_text(raw, "contact"));
         }
     } else {
         for (index, person) in people.iter_mut().enumerate() {
@@ -539,6 +600,35 @@ fn account_people(raw: &Value) -> Vec<PersonSpec> {
     people
 }
 
+fn bounce_entries(record: &Value, people: &[PersonSpec]) -> Vec<(String, Option<Date>)> {
+    let default_email = field_text(record, "email").to_ascii_lowercase();
+    let mut found = Vec::new();
+    for entry in history_entries(record) {
+        if !field_text(entry, "event").eq_ignore_ascii_case("bounce") {
+            continue;
+        }
+        let own = field_text(entry, "email").to_ascii_lowercase();
+        let contact = field_text(entry, "contact");
+        let email = if !own.is_empty() {
+            own
+        } else if !contact.is_empty() {
+            people
+                .iter()
+                .find(|person| person.name.eq_ignore_ascii_case(&contact))
+                .map(|person| person.email.clone())
+                .filter(|email| !email.is_empty())
+                .unwrap_or_else(|| default_email.clone())
+        } else {
+            default_email.clone()
+        };
+        if email.is_empty() {
+            continue;
+        }
+        found.push((email, field_date(entry, "date")));
+    }
+    found
+}
+
 fn output_of(result: &Value) -> Option<&Value> {
     result
         .get("result")
@@ -546,7 +636,10 @@ fn output_of(result: &Value) -> Option<&Value> {
         .or_else(|| result.get("output"))
 }
 
-fn check_from_verification(verification: &str, verified_date: Option<Date>) -> (CheckResult, Option<Date>) {
+fn check_from_verification(
+    verification: &str,
+    verified_date: Option<Date>,
+) -> (CheckResult, Option<Date>) {
     let result = match verification.trim().to_ascii_lowercase().as_str() {
         "valid" => CheckResult::Valid,
         "invalid" => CheckResult::Invalid,
@@ -645,10 +738,8 @@ fn name_fits_email(email: &str, name: &str) -> bool {
     if local_parts.len() >= 2 {
         let left = local_parts[0];
         let right = local_parts[local_parts.len() - 1];
-        let left_ok = left == first
-            || (left.len() == 1 && first.starts_with(left));
-        let right_ok = right == last
-            || (right.len() == 1 && last.starts_with(right));
+        let left_ok = left == first || (left.len() == 1 && first.starts_with(left));
+        let right_ok = right == last || (right.len() == 1 && last.starts_with(right));
         if left_ok && right_ok {
             return true;
         }
@@ -711,20 +802,12 @@ fn resolve_account(
             .filter(|(_, person)| name_fits_email(&email, &person.name))
             .map(|(index, _)| index)
             .collect();
-        let target = if fits.len() == 1 {
-            Some(fits[0])
-        } else if fits.is_empty() && people.len() == 1 {
-            Some(0)
-        } else {
-            None
-        };
+        let target = if fits.len() == 1 { Some(fits[0]) } else { None };
         if let Some(index) = target {
             resolved.routes[index]
                 .entry(email)
                 .or_insert((CheckResult::Unchecked, None));
-            resolved
-                .lookup_person
-                .insert(row.request_id.clone(), index);
+            resolved.lookup_person.insert(row.request_id.clone(), index);
         } else {
             let line = if fits.len() > 1 {
                 format!("{email} could belong to more than one person at {domain}.")
@@ -909,24 +992,19 @@ fn fit_of(record: &Value) -> (Fit, String) {
         return (Fit::No, reason);
     }
     let score = record.get("score").and_then(Value::as_f64);
-    let fit = if status == "archived"
-        || status == "monitor"
-        || score.is_some_and(|value| value < 70.0)
-    {
-        Fit::Maybe
-    } else {
-        Fit::Yes
-    };
+    let fit =
+        if status == "archived" || status == "monitor" || score.is_some_and(|value| value < 70.0) {
+            Fit::Maybe
+        } else {
+            Fit::Yes
+        };
     let fit_reason = if !reason.trim().is_empty() {
         reason
     } else {
         let fact = field_text(record, "fact");
-        let hypothesis = field_text(record, "hypothesis");
         let signal_type = field_text(record, "signal_type");
         if !fact.is_empty() {
             fact
-        } else if !hypothesis.is_empty() {
-            hypothesis
         } else if !signal_type.is_empty() {
             signal_type
         } else {
@@ -939,8 +1017,8 @@ fn fit_of(record: &Value) -> (Fit, String) {
 fn due_for(record: &Value, status: Status) -> Option<Date> {
     match status {
         Status::Waiting => field_date(record, "next_date").or_else(|| {
-            let from = field_date(record, "last_touch")
-                .or_else(|| field_date(record, "first_contact"));
+            let from =
+                field_date(record, "last_touch").or_else(|| field_date(record, "first_contact"));
             from.and_then(|day| match touches(record) {
                 1 => Some(rules::add_working_days(day, 4)),
                 2 => Some(rules::add_working_days(day, 5)),
@@ -974,9 +1052,7 @@ fn event_mapping(raw: &str) -> (EventKind, &'static str) {
     match raw {
         "research" | "prospect" => (EventKind::Found, "Researched"),
         "signal" => (EventKind::Checked, "New signal"),
-        "verify" | "verification" | "verification recovered" => {
-            (EventKind::Checked, "Verified")
-        }
+        "verify" | "verification" | "verification recovered" => (EventKind::Checked, "Verified"),
         "draft" => (EventKind::Drafted, "Drafted"),
         "approve" => (EventKind::Status, "Approved"),
         "contacted" => (EventKind::Sent, "Message sent"),
@@ -987,7 +1063,7 @@ fn event_mapping(raw: &str) -> (EventKind, &'static str) {
         "out of office" => (EventKind::Reply, "Reply: out of office"),
         "no" | "not interested" => (EventKind::Reply, "Reply: not interested"),
         "opt-out" | "opt_out" => (EventKind::OptOut, "Opted out"),
-        "bounce" => (EventKind::Reply, "Bounced"),
+        "bounce" => (EventKind::Note, "Bounced"),
         "discovery held" => (EventKind::Meeting, "Discovery held"),
         "opportunity" => (EventKind::Status, "Opportunity"),
         "proposal" => (EventKind::Status, "Proposal"),
@@ -1016,7 +1092,7 @@ fn endpoint_for(operation: &str, provider: &str) -> String {
 fn lookup_state(raw: &str) -> LookupState {
     match raw {
         "done" => LookupState::Done,
-        "pending" => LookupState::Pending,
+        "pending" => LookupState::Held,
         "empty" => LookupState::Empty,
         "failed" | "error" | "resolved" => LookupState::Failed,
         "review" | "held" => LookupState::Held,
@@ -1050,15 +1126,17 @@ fn ensure_profile(tx: &Transaction, name: &str, config: &Config) -> Result<(i64,
     Ok((id, true))
 }
 
-fn ensure_campaign(tx: &Transaction, profile_id: i64, campaign: &OldCampaign) -> Result<(i64, bool)> {
+fn ensure_campaign(
+    tx: &Transaction,
+    profile_id: i64,
+    campaign: &OldCampaign,
+) -> Result<(i64, bool)> {
     let title = if campaign.config.campaign.is_empty() {
         campaign.slug.clone()
     } else {
         campaign.config.campaign.clone()
     };
-    if let Some(existing) =
-        crate::store::profiles::campaign_by_title(tx, profile_id, &title)?
-    {
+    if let Some(existing) = crate::store::profiles::campaign_by_title(tx, profile_id, &title)? {
         return Ok((existing.id, false));
     }
     let created_day = campaign
@@ -1095,11 +1173,7 @@ fn ensure_campaign(tx: &Transaction, profile_id: i64, campaign: &OldCampaign) ->
     Ok((id, true))
 }
 
-fn import_suppressions(
-    tx: &Transaction,
-    old: &OldData,
-    counts: &mut ImportCounts,
-) -> Result<()> {
+fn import_suppressions(tx: &Transaction, old: &OldData, counts: &mut ImportCounts) -> Result<()> {
     let mut existing = suppression::salts(tx)?;
     let mut salt_ids = BTreeMap::new();
     for (old_id, value) in &old.salts {
@@ -1127,6 +1201,51 @@ fn import_suppressions(
         .copied()
         .or_else(|| existing.first().map(|salt| salt.id))
         .unwrap_or(0);
+    let mut optout_hashes = BTreeSet::new();
+    let mut bounce_hashes = BTreeSet::new();
+    for campaign in &old.campaigns {
+        for account in &campaign.accounts {
+            let domain = account.domain.trim().to_ascii_lowercase();
+            let email = field_text(&account.record, "email").to_ascii_lowercase();
+            let mut optouts = BTreeSet::new();
+            let mut bounces = BTreeSet::new();
+            let reply = field_text(&account.record, "reply").to_ascii_lowercase();
+            if reply == "opt-out" || reply == "opt_out" {
+                optouts.insert(domain.clone());
+                optouts.insert(email.clone());
+            } else if reply == "bounce" {
+                bounces.insert(email.clone());
+            }
+            for entry in history_entries(&account.record) {
+                let event = field_text(entry, "event").to_ascii_lowercase();
+                let entry_email = field_text(entry, "email").to_ascii_lowercase();
+                match event.as_str() {
+                    "opt-out" | "opt_out" => {
+                        optouts.insert(domain.clone());
+                        optouts.insert(email.clone());
+                        optouts.insert(entry_email);
+                    }
+                    "bounce" => {
+                        bounces.insert(entry_email);
+                        bounces.insert(email.clone());
+                    }
+                    _ => {}
+                }
+            }
+            for (_, salt) in &old.salts {
+                for value in optouts.iter().filter(|value| !value.is_empty()) {
+                    if let Some(hash) = old_hash(salt, value) {
+                        optout_hashes.insert(hash);
+                    }
+                }
+                for value in bounces.iter().filter(|value| !value.is_empty()) {
+                    if let Some(hash) = old_hash(salt, value) {
+                        bounce_hashes.insert(hash);
+                    }
+                }
+            }
+        }
+    }
     for key in &old.blocked_keys {
         let exists: Option<i64> = tx
             .query_row(
@@ -1136,7 +1255,14 @@ fn import_suppressions(
             )
             .optional()?;
         if exists.is_none() {
-            suppression::add_hash(tx, key, first_salt, SuppressionKind::OptOut)?;
+            let kind = if optout_hashes.contains(key) {
+                SuppressionKind::OptOut
+            } else if bounce_hashes.contains(key) {
+                SuppressionKind::Bounce
+            } else {
+                SuppressionKind::OptOut
+            };
+            suppression::add_hash(tx, key, first_salt, kind)?;
             counts.blocked += 1;
         }
     }
@@ -1203,7 +1329,11 @@ fn insert_history_events(
         let (kind, title) = event_mapping(&raw);
         let notes = field_text(entry, "notes");
         let text = if notes.is_empty() {
-            title.to_string()
+            if kind == EventKind::Reply {
+                String::new()
+            } else {
+                title.to_string()
+            }
         } else {
             notes
         };
@@ -1296,12 +1426,140 @@ pub fn plan(from: &Path) -> Result<ImportPlan> {
     })
 }
 
+fn finish_import(
+    tx: &Transaction,
+    ready_leads: &mut BTreeSet<i64>,
+    unresolved: &mut BTreeSet<String>,
+) -> Result<()> {
+    let today = crate::today();
+    let profiles = crate::store::profiles::profiles(tx)?;
+    for profile in &profiles {
+        for lead in crate::store::leads::leads(tx, profile.id)? {
+            let is_ready = ready_leads.contains(&lead.id) && lead.status == Status::NotReady;
+            if active_rank(lead.status).is_none() && !is_ready {
+                continue;
+            }
+            let Some(person) = crate::store::contacts::person(tx, lead.person_id)? else {
+                continue;
+            };
+            let mut values: Vec<String> = Vec::new();
+            if let Some(company_id) = person.company_id
+                && let Some(company) = crate::store::contacts::company(tx, company_id)?
+                && let Some(domain) = company.domain
+                && !domain.trim().is_empty()
+                && !rules::is_shared_domain(&domain)
+            {
+                values.push(domain.trim().to_string());
+            }
+            for route in crate::store::contacts::routes(tx, person.id)? {
+                if route.kind == RouteKind::Email && !route.value.trim().is_empty() {
+                    values.push(route.value.trim().to_string());
+                }
+            }
+            let refs: Vec<&str> = values.iter().map(String::as_str).collect();
+            match suppression_kind(tx, &refs)? {
+                Some(SuppressionKind::OptOut) => {
+                    let next = rules::change(
+                        &lead,
+                        Status::Closed,
+                        &Detail::Lost {
+                            reason: "Opted out".into(),
+                        },
+                        None,
+                        today,
+                    )?;
+                    crate::store::leads::update_lead(tx, &next)?;
+                    ready_leads.remove(&lead.id);
+                }
+                Some(SuppressionKind::Bounce) => {
+                    if lead.status != Status::NotReady {
+                        let next =
+                            rules::change(&lead, Status::NotReady, &Detail::None, None, today)?;
+                        crate::store::leads::update_lead(tx, &next)?;
+                    }
+                    ready_leads.remove(&lead.id);
+                }
+                None => {}
+            }
+        }
+    }
+
+    let mut groups: BTreeMap<(i64, i64), Vec<Lead>> = BTreeMap::new();
+    let mut company_names: BTreeMap<i64, String> = BTreeMap::new();
+    for profile in &profiles {
+        for lead in crate::store::leads::leads(tx, profile.id)? {
+            let is_ready = ready_leads.contains(&lead.id) && lead.status == Status::NotReady;
+            if active_rank(lead.status).is_none() && !is_ready {
+                continue;
+            }
+            let Some(person) = crate::store::contacts::person(tx, lead.person_id)? else {
+                continue;
+            };
+            let Some(company_id) = person.company_id else {
+                continue;
+            };
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                company_names.entry(company_id)
+            {
+                let name = crate::store::contacts::company(tx, company_id)?
+                    .map(|company| company.name)
+                    .unwrap_or_default();
+                entry.insert(name);
+            }
+            groups
+                .entry((profile.id, company_id))
+                .or_default()
+                .push(lead);
+        }
+    }
+    for ((_, company_id), leads) in groups {
+        if leads.len() <= 1 {
+            continue;
+        }
+        let winner = leads
+            .iter()
+            .max_by_key(|lead| {
+                let rank = if lead.status == Status::NotReady {
+                    1
+                } else {
+                    active_rank(lead.status).unwrap_or(0)
+                };
+                (rank, lead.status_since, lead.id)
+            })
+            .map(|lead| lead.id);
+        let company_name = company_names.get(&company_id).cloned().unwrap_or_default();
+        for lead in leads {
+            if Some(lead.id) == winner {
+                continue;
+            }
+            if lead.status != Status::NotReady {
+                let next = rules::change(&lead, Status::NotReady, &Detail::None, None, today)?;
+                crate::store::leads::update_lead(tx, &next)?;
+            }
+            ready_leads.remove(&lead.id);
+            let person_name = crate::store::contacts::person(tx, lead.person_id)?
+                .map(|person| person.name)
+                .unwrap_or_default();
+            unresolved.insert(format!(
+                "{person_name} at {company_name}: another lead at this company is already active in this profile, so this lead is Not ready."
+            ));
+        }
+    }
+
+    let remaining: Vec<i64> = ready_leads.iter().copied().collect();
+    for id in remaining {
+        crate::service::refresh_lead(tx, id, today)?;
+    }
+    Ok(())
+}
+
 pub fn apply(s: &mut Store, plan: &ImportPlan) -> Result<ImportReport> {
     let old = load(&plan.from)?;
     let mut unresolved = BTreeSet::new();
     let counts = s.write(|tx| {
         let mut counts = ImportCounts::default();
         import_suppressions(tx, &old, &mut counts)?;
+        let mut ready_leads = BTreeSet::new();
 
         let mut by_profile: BTreeMap<String, Vec<&OldCampaign>> = BTreeMap::new();
         for campaign in &old.campaigns {
@@ -1333,36 +1591,35 @@ pub fn apply(s: &mut Store, plan: &ImportPlan) -> Result<ImportReport> {
                     if domain.is_empty() {
                         continue;
                     }
-                    let company_id = match crate::store::contacts::company_by_domain(
-                        tx, profile_id, &domain,
-                    )? {
-                        Some(company) => company.id,
-                        None => {
-                            let name = {
-                                let value = field_text(&account.record, "company");
-                                if value.is_empty() {
-                                    domain.clone()
-                                } else {
-                                    value
-                                }
-                            };
-                            let id = crate::store::contacts::insert_company(
-                                tx,
-                                &Company {
-                                    id: 0,
-                                    profile_id,
-                                    name,
-                                    domain: Some(domain.clone()),
-                                    industry: field_text(&account.record, "industry"),
-                                    size: field_text(&account.record, "size"),
-                                    city: field_text(&account.record, "city"),
-                                    country: field_text(&account.record, "country"),
-                                },
-                            )?;
-                            counts.companies += 1;
-                            id
-                        }
-                    };
+                    let company_id =
+                        match crate::store::contacts::company_by_domain(tx, profile_id, &domain)? {
+                            Some(company) => company.id,
+                            None => {
+                                let name = {
+                                    let value = field_text(&account.record, "company");
+                                    if value.is_empty() {
+                                        domain.clone()
+                                    } else {
+                                        value
+                                    }
+                                };
+                                let id = crate::store::contacts::insert_company(
+                                    tx,
+                                    &Company {
+                                        id: 0,
+                                        profile_id,
+                                        name,
+                                        domain: Some(domain.clone()),
+                                        industry: field_text(&account.record, "industry"),
+                                        size: field_text(&account.record, "size"),
+                                        city: field_text(&account.record, "city"),
+                                        country: field_text(&account.record, "country"),
+                                    },
+                                )?;
+                                counts.companies += 1;
+                                id
+                            }
+                        };
                     crate::store::contacts::link_campaign_company(tx, campaign_id, company_id)?;
                     domain_company.insert(domain.clone(), company_id);
 
@@ -1407,10 +1664,23 @@ pub fn apply(s: &mut Store, plan: &ImportPlan) -> Result<ImportReport> {
                     }
 
                     let people_specs = account_people(&account.record);
-                    let resolved =
+                    let mut resolved =
                         resolve_account(account, &campaign.research, &people_specs, &verify);
                     for line in &resolved.unresolved {
                         unresolved.insert(line.clone());
+                    }
+                    for (email, day) in bounce_entries(&account.record, &people_specs) {
+                        if suppression_kind(tx, &[&email])?.is_none() {
+                            suppression::add(tx, &email, "bounce")?;
+                        }
+                        for routes in &mut resolved.routes {
+                            if let Some((result, checked_on)) = routes.get_mut(&email) {
+                                *result = CheckResult::Invalid;
+                                if day.is_some() {
+                                    *checked_on = day;
+                                }
+                            }
+                        }
                     }
                     let mut person_ids = Vec::new();
                     let found_on = event_history_date(&account.record, "research")
@@ -1448,13 +1718,6 @@ pub fn apply(s: &mut Store, plan: &ImportPlan) -> Result<ImportReport> {
                                 match by_name {
                                     Some(id) => id,
                                     None => {
-                                        let source_url = if !person.source_url.is_empty() {
-                                            person.source_url.clone()
-                                        } else if domain.is_empty() {
-                                            String::new()
-                                        } else {
-                                            format!("https://{domain}")
-                                        };
                                         let id = crate::store::contacts::insert_person(
                                             tx,
                                             &Person {
@@ -1463,10 +1726,10 @@ pub fn apply(s: &mut Store, plan: &ImportPlan) -> Result<ImportReport> {
                                                 company_id: Some(company_id),
                                                 name: person.name.clone(),
                                                 role: person.role.clone(),
-                                                city: field_text(&account.record, "city"),
-                                                country: field_text(&account.record, "country"),
+                                                city: person.city.clone(),
+                                                country: person.country.clone(),
                                                 source_label: person.source_label.clone(),
-                                                source_url,
+                                                source_url: person.source_url.clone(),
                                                 found_on,
                                             },
                                         )?;
@@ -1490,29 +1753,41 @@ pub fn apply(s: &mut Store, plan: &ImportPlan) -> Result<ImportReport> {
                             continue;
                         };
                         for (email, (result, checked_on)) in routes {
-                            let exists: Option<i64> = tx
+                            let existing: Option<(i64, CheckResult, Option<Date>)> = tx
                                 .query_row(
-                                    "SELECT 1 FROM routes
+                                    "SELECT id, result, checked_on FROM routes
                                      WHERE person_id = ?1 AND kind = 'email'
                                        AND lower(value) = lower(?2) LIMIT 1",
                                     params![person_id, email],
-                                    |row| row.get(0),
+                                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                                 )
                                 .optional()?;
-                            if exists.is_none() {
-                                crate::store::contacts::insert_route(
-                                    tx,
-                                    &Route {
-                                        id: 0,
-                                        person_id,
-                                        kind: RouteKind::Email,
-                                        value: email.clone(),
-                                        result: *result,
-                                        checked_on: *checked_on,
-                                        consent_source: None,
-                                        consent_on: None,
-                                    },
-                                )?;
+                            match existing {
+                                Some((id, old_result, old_checked)) => {
+                                    if (old_result != *result || old_checked != *checked_on)
+                                        && let Some(mut route) =
+                                            crate::store::contacts::route(tx, id)?
+                                    {
+                                        route.result = *result;
+                                        route.checked_on = *checked_on;
+                                        crate::store::contacts::update_route(tx, &route)?;
+                                    }
+                                }
+                                None => {
+                                    crate::store::contacts::insert_route(
+                                        tx,
+                                        &Route {
+                                            id: 0,
+                                            person_id,
+                                            kind: RouteKind::Email,
+                                            value: email.clone(),
+                                            result: *result,
+                                            checked_on: *checked_on,
+                                            consent_source: None,
+                                            consent_on: None,
+                                        },
+                                    )?;
+                                }
                             }
                         }
                     }
@@ -1533,83 +1808,29 @@ pub fn apply(s: &mut Store, plan: &ImportPlan) -> Result<ImportReport> {
                         .or_else(|| field_date(&account.record, "signal_date"))
                         .unwrap_or_else(crate::today);
                     let message_specs = message_specs(&account.record);
-                    let has_draft = message_specs.iter().any(|spec| spec.sent_at.is_none());
-                    let why_person = field_text(&account.record, "hypothesis");
+                    let why_person = String::new();
+                    let guess = field_text(&account.record, "hypothesis");
                     let next_step = field_text(&account.record, "next_action");
-                    let sent_count = touches(&account.record).clamp(0, 3) as u32;
-                    let city = field_text(&account.record, "city");
-                    let country = field_text(&account.record, "country");
+                    let total_touches = touches(&account.record).clamp(0, 3) as u32;
                     let close_reason = close_reason_for(&old_status, &account.record);
-                    let rules = CountryRules::shipped();
 
-                    for (index, person_spec) in people_specs.iter().enumerate() {
-                        let mut status = if index == main_index {
+                    for (index, person_id) in person_ids.iter().copied().enumerate() {
+                        let is_main = index == main_index;
+                        let imported_ready = is_main && mapped_status == Status::Ready;
+                        let status = if is_main && !imported_ready {
                             mapped_status
                         } else {
                             Status::NotReady
                         };
-                        let mut due_on = due_for(&account.record, status);
-                        let person_id = person_ids[index];
-                        if status == Status::Ready {
-                            let temp = Lead {
-                                id: 0,
-                                campaign_id,
-                                person_id,
-                                status: Status::Ready,
-                                status_since,
-                                fit,
-                                fit_reason: fit_reason.clone(),
-                                why_person: why_person.clone(),
-                                guess: String::new(),
-                                next_step: next_step.clone(),
-                                due_on,
-                                skip_until: None,
-                                snoozed_from: None,
-                                sent_count,
-                                close_reason: None,
-                                deal_minor: None,
-                                deal_currency: None,
-                            };
-                            let temp_person = Person {
-                                id: person_id,
-                                profile_id,
-                                company_id: Some(company_id),
-                                name: person_spec.name.clone(),
-                                role: person_spec.role.clone(),
-                                city: city.clone(),
-                                country: country.clone(),
-                                source_label: person_spec.source_label.clone(),
-                                source_url: person_spec.source_url.clone(),
-                                found_on,
-                            };
-                            let routes_vec: Vec<Route> = resolved.routes[index]
-                                .iter()
-                                .map(|(email, (result, checked_on))| Route {
-                                    id: 0,
-                                    person_id,
-                                    kind: RouteKind::Email,
-                                    value: email.clone(),
-                                    result: *result,
-                                    checked_on: *checked_on,
-                                    consent_source: None,
-                                    consent_on: None,
-                                })
-                                .collect();
-                            if rules::missing(
-                                &temp,
-                                &temp_person,
-                                &routes_vec,
-                                has_draft,
-                                &rules,
-                            )
-                            .is_some()
-                            {
-                                status = Status::NotReady;
-                                due_on = None;
-                            }
-                        }
+                        let sent_count = if is_main { total_touches } else { 0 };
+                        let due_on = if is_main {
+                            due_for(&account.record, status)
+                        } else {
+                            None
+                        };
                         let existing_lead =
                             crate::store::leads::lead_for(tx, campaign_id, person_id)?;
+                        let created = existing_lead.is_none();
                         let lead_id = match existing_lead {
                             Some(lead) => lead.id,
                             None => crate::store::leads::insert_lead(
@@ -1623,7 +1844,7 @@ pub fn apply(s: &mut Store, plan: &ImportPlan) -> Result<ImportReport> {
                                     fit,
                                     fit_reason: fit_reason.clone(),
                                     why_person: why_person.clone(),
-                                    guess: String::new(),
+                                    guess: guess.clone(),
                                     next_step: next_step.clone(),
                                     due_on,
                                     skip_until: None,
@@ -1639,7 +1860,10 @@ pub fn apply(s: &mut Store, plan: &ImportPlan) -> Result<ImportReport> {
                                 },
                             )?,
                         };
-                        if index == main_index {
+                        if created && imported_ready {
+                            ready_leads.insert(lead_id);
+                        }
+                        if is_main {
                             for spec in &message_specs {
                                 insert_message_if_new(tx, lead_id, spec, &mut counts)?;
                             }
@@ -1695,10 +1919,553 @@ pub fn apply(s: &mut Store, plan: &ImportPlan) -> Result<ImportReport> {
                 }
             }
         }
+        finish_import(tx, &mut ready_leads, &mut unresolved)?;
         Ok(counts)
     })?;
     Ok(ImportReport {
         counts,
         unresolved: unresolved.into_iter().collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+    use rusqlite::params;
+    use tempfile::TempDir;
+
+    const SALT: [u8; 32] = [7; 32];
+
+    struct TestOld {
+        dir: TempDir,
+    }
+
+    impl TestOld {
+        fn new() -> TestOld {
+            let dir = tempfile::tempdir().unwrap();
+            let registry = Connection::open(dir.path().join("registry.db")).unwrap();
+            registry
+                .execute_batch(
+                    "CREATE TABLE guard (key TEXT PRIMARY KEY, owner TEXT, blocked INTEGER NOT NULL);
+                     CREATE TABLE salt (id INTEGER PRIMARY KEY, value BLOB);",
+                )
+                .unwrap();
+            registry
+                .execute("INSERT INTO salt VALUES(1, ?1)", [&SALT[..]])
+                .unwrap();
+            TestOld { dir }
+        }
+
+        fn campaign(&self, profile: &str, slug: &str) {
+            let folder = self.dir.path().join(profile).join(slug);
+            std::fs::create_dir_all(&folder).unwrap();
+            let config = json!({
+                "profile": profile, "campaign": slug, "sender": "Alex Sample",
+                "signature": "Alex Sample", "postal_address": "1 Sample Street, Dublin, Ireland",
+                "calendar": "https://calendar.example/alex", "offer": "A tool that reads orders",
+                "target": "Distributors", "buyers": ["Head of operations"], "signals": [],
+                "exclusions": [], "proof": [], "proof_sources": {}, "holidays": [],
+                "budget_usd": 0,
+            });
+            std::fs::write(folder.join("config.json"), config.to_string()).unwrap();
+            let crm = Connection::open(folder.join("crm.db")).unwrap();
+            crm.execute_batch(
+                "CREATE TABLE accounts(domain TEXT PRIMARY KEY, campaign TEXT NOT NULL,
+                   record TEXT NOT NULL);
+                 CREATE TABLE research (campaign TEXT NOT NULL, request_id TEXT PRIMARY KEY,
+                   domain TEXT NOT NULL, operation TEXT NOT NULL, provider TEXT NOT NULL,
+                   charged_micro INTEGER, day TEXT NOT NULL, status TEXT NOT NULL, result TEXT,
+                   call_id TEXT);",
+            )
+            .unwrap();
+        }
+
+        fn crm(&self, profile: &str, slug: &str) -> Connection {
+            Connection::open(self.dir.path().join(profile).join(slug).join("crm.db")).unwrap()
+        }
+
+        fn account(&self, profile: &str, slug: &str, domain: &str, changes: Value) {
+            let mut record = json!({
+                "domain": domain, "campaign": slug, "profile": profile, "owner": "Alex Sample",
+                "status": "researched", "touches": 0, "suppression": false, "approved": false,
+                "expected_value": 0, "disqualifiers": [], "signal_type": "Hiring",
+                "fact": "Hiring two order clerks.",
+                "hypothesis": "Orders are typed in by hand.",
+                "source_url": format!("https://{domain}/careers"),
+                "signal_date": "2026-12-01", "score": 60, "next_action": null,
+                "next_date": null, "history": [{"event": "research", "date": "2026-12-02"}],
+            });
+            for (key, value) in changes.as_object().unwrap() {
+                record[key] = value.clone();
+            }
+            self.crm(profile, slug)
+                .execute(
+                    "INSERT INTO accounts VALUES(?1, ?2, ?3)",
+                    params![domain, slug, record.to_string()],
+                )
+                .unwrap();
+        }
+
+        fn lookup(
+            &self,
+            profile: &str,
+            slug: &str,
+            domain: &str,
+            operation: &str,
+            output: Value,
+            charged: i64,
+        ) {
+            let id = format!("req-{profile}-{slug}-{operation}-{domain}-{charged}");
+            let result = json!({
+                "_treg": {"http_status": 200, "charged_micro": charged, "call_id": "old-call"},
+                "result": {"output": output, "_treg": {"served_by": "fixture"}},
+            });
+            self.crm(profile, slug)
+                .execute(
+                    "INSERT INTO research VALUES(?1, ?2, ?3, ?4, 'fixture', ?5, '2026-12-03', 'done', ?6, 'old-call')",
+                    params![slug, id, domain, operation, charged, result.to_string()],
+                )
+                .unwrap();
+        }
+
+        fn block(&self, value: &str) {
+            let key = old_hash(&SALT, value).unwrap();
+            Connection::open(self.dir.path().join("registry.db"))
+                .unwrap()
+                .execute("INSERT INTO guard VALUES(?1, 'owner', 1)", [key])
+                .unwrap();
+        }
+
+        fn import(&self, s: &mut Store) -> ImportReport {
+            let summary = plan(self.dir.path()).unwrap();
+            apply(s, &summary).unwrap()
+        }
+    }
+
+    fn test_db() -> (Store, TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("pipeline.db")).unwrap();
+        (store, dir)
+    }
+
+    fn contact(name: &str) -> Value {
+        json!({
+            "contact": name, "role": "Operations Manager",
+            "source_url": "https://directory.example/people",
+        })
+    }
+
+    fn count(s: &Store, sql: &str) -> i64 {
+        s.read().query_row(sql, [], |row| row.get(0)).unwrap()
+    }
+
+    #[test]
+    fn an_email_result_that_does_not_fit_the_only_person_is_unresolved() {
+        let old = TestOld::new();
+        old.campaign("studio", "spring");
+        old.account(
+            "studio",
+            "spring",
+            "kestrelfoods.example",
+            json!({"contact": "Owen Achterberg"}),
+        );
+        old.lookup(
+            "studio",
+            "spring",
+            "kestrelfoods.example",
+            "email",
+            json!({"email": "sales@kestrelfoods.example"}),
+            990,
+        );
+        let (mut s, _dir) = test_db();
+        let report = old.import(&mut s);
+        assert!(
+            report
+                .unresolved
+                .iter()
+                .any(|line| line.contains("sales@kestrelfoods.example")),
+            "{:?}",
+            report.unresolved
+        );
+        assert_eq!(count(&s, "SELECT count(*) FROM routes"), 0);
+        assert_eq!(count(&s, "SELECT count(*) FROM people"), 1);
+    }
+
+    #[test]
+    fn a_hypothesis_is_saved_as_a_guess_only() {
+        let old = TestOld::new();
+        old.campaign("studio", "spring");
+        old.account(
+            "studio",
+            "spring",
+            "kestrelfoods.example",
+            json!({
+                "contact": "Owen Achterberg", "fact": "",
+                "hypothesis": "Orders are typed in by hand.", "signal_type": "Hiring",
+            }),
+        );
+        let (mut s, _dir) = test_db();
+        old.import(&mut s);
+        let (fit_reason, why_person, guess): (String, String, String) = s
+            .read()
+            .query_row(
+                "SELECT l.fit_reason, l.why_person, l.guess FROM leads l
+                 JOIN people p ON p.id = l.person_id WHERE p.name = 'Owen Achterberg'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(fit_reason, "Hiring");
+        assert_eq!(why_person, "");
+        assert_eq!(guess, "Orders are typed in by hand.");
+    }
+
+    #[test]
+    fn sent_count_due_date_and_the_draft_belong_to_the_main_contact() {
+        let old = TestOld::new();
+        old.campaign("studio", "spring");
+        old.account(
+            "studio",
+            "spring",
+            "kestrelfoods.example",
+            json!({
+                "contact": "Owen Achterberg", "email": "owen@kestrelfoods.example",
+                "verification": "valid", "verified_date": "2026-12-03",
+                "status": "contacted", "touches": 2, "first_contact": "2026-12-01",
+                "last_touch": "2026-12-02", "contacts": [contact("Nora Vale")],
+            }),
+        );
+        old.account(
+            "studio",
+            "spring",
+            "aldersupply.example",
+            json!({
+                "contact": "Tom Okafor", "status": "drafted", "touches": 0,
+                "draft": {"body": "Hi Tom, is the new finance system live yet?"},
+                "contacts": [contact("Lena Moss")],
+            }),
+        );
+        let (mut s, _dir) = test_db();
+        old.import(&mut s);
+        let main: (Status, i64, Option<Date>) = s
+            .read()
+            .query_row(
+                "SELECT l.status, l.sent_count, l.due_on FROM leads l
+                 JOIN people p ON p.id = l.person_id WHERE p.name = 'Owen Achterberg'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(main.0, Status::Waiting);
+        assert_eq!(main.1, 2);
+        assert!(main.2.is_some());
+        let colleague: (Status, i64, Option<Date>) = s
+            .read()
+            .query_row(
+                "SELECT l.status, l.sent_count, l.due_on FROM leads l
+                 JOIN people p ON p.id = l.person_id WHERE p.name = 'Nora Vale'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(colleague, (Status::NotReady, 0, None));
+        assert_eq!(
+            count(
+                &s,
+                "SELECT count(*) FROM messages m JOIN leads l ON l.id = m.lead_id
+                 JOIN people p ON p.id = l.person_id WHERE p.name = 'Lena Moss'"
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                &s,
+                "SELECT count(*) FROM messages m JOIN leads l ON l.id = m.lead_id
+                 JOIN people p ON p.id = l.person_id WHERE p.name = 'Tom Okafor'"
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn a_bounce_is_a_note_with_an_invalid_address_and_an_empty_reply_stays_empty() {
+        let old = TestOld::new();
+        old.campaign("studio", "spring");
+        old.account(
+            "studio",
+            "spring",
+            "kestrelfoods.example",
+            json!({
+                "contact": "Owen Achterberg", "email": "owen@kestrelfoods.example",
+                "verification": "valid", "verified_date": "2026-12-03",
+                "status": "researched",
+                "history": [
+                    {"event": "research", "date": "2026-12-02"},
+                    {"event": "interested", "date": "2026-12-10"},
+                    {"event": "bounce", "date": "2026-12-11"}
+                ],
+            }),
+        );
+        let (mut s, _dir) = test_db();
+        old.import(&mut s);
+        let reply_text: String = s
+            .read()
+            .query_row(
+                "SELECT text FROM events WHERE kind = 'reply' LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(reply_text, "");
+        assert_eq!(
+            count(
+                &s,
+                "SELECT count(*) FROM events WHERE kind = 'note' AND text = 'Bounced'"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &s,
+                "SELECT count(*) FROM events WHERE kind = 'reply' AND text = 'Bounced'"
+            ),
+            0
+        );
+        let result: CheckResult = s
+            .read()
+            .query_row(
+                "SELECT result FROM routes WHERE lower(value) = 'owen@kestrelfoods.example'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(result, CheckResult::Invalid);
+        assert!(suppression::hit(s.read(), &["owen@kestrelfoods.example"]).unwrap());
+    }
+
+    #[test]
+    fn active_leads_on_the_do_not_contact_list_close_or_become_not_ready() {
+        let old = TestOld::new();
+        old.campaign("studio", "spring");
+        old.block("blockedco.example");
+        old.account(
+            "studio",
+            "spring",
+            "blockedco.example",
+            json!({
+                "contact": "Owen Achterberg", "email": "owen@blockedco.example",
+                "verification": "valid", "verified_date": "2026-12-03",
+                "status": "contacted", "touches": 1, "first_contact": "2026-12-04",
+                "last_touch": "2026-12-04",
+                "history": [
+                    {"event": "research", "date": "2026-12-02"},
+                    {"event": "contacted", "date": "2026-12-04"}
+                ],
+            }),
+        );
+        old.block("nora@bouncedco.example");
+        old.account(
+            "studio",
+            "spring",
+            "bouncedco.example",
+            json!({
+                "contact": "Nora Vale", "email": "nora@bouncedco.example",
+                "verification": "valid", "verified_date": "2026-12-03",
+                "status": "contacted", "touches": 1, "first_contact": "2026-12-04",
+                "last_touch": "2026-12-04",
+                "history": [
+                    {"event": "research", "date": "2026-12-02"},
+                    {"event": "contacted", "date": "2026-12-04"},
+                    {"event": "bounce", "date": "2026-12-05"}
+                ],
+            }),
+        );
+        let (mut s, _dir) = test_db();
+        old.import(&mut s);
+        let closed: (Status, Option<String>) = s
+            .read()
+            .query_row(
+                "SELECT l.status, l.close_reason FROM leads l
+                 JOIN people p ON p.id = l.person_id WHERE p.name = 'Owen Achterberg'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(closed, (Status::Closed, Some("Opted out".into())));
+        let bounced: (Status, Option<String>) = s
+            .read()
+            .query_row(
+                "SELECT l.status, l.close_reason FROM leads l
+                 JOIN people p ON p.id = l.person_id WHERE p.name = 'Nora Vale'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(bounced, (Status::NotReady, None));
+    }
+
+    #[test]
+    fn only_one_active_lead_per_company_and_profile_stays() {
+        let old = TestOld::new();
+        old.campaign("studio", "alpha");
+        old.campaign("studio", "beta");
+        old.account(
+            "studio",
+            "alpha",
+            "sharedco.example",
+            json!({
+                "company": "Shared Co", "contact": "Owen Achterberg",
+                "email": "owen@sharedco.example", "verification": "valid",
+                "verified_date": "2026-12-03", "status": "contacted", "touches": 1,
+                "first_contact": "2026-12-08", "last_touch": "2026-12-08",
+                "history": [
+                    {"event": "research", "date": "2026-12-02"},
+                    {"event": "contacted", "date": "2026-12-08"}
+                ],
+            }),
+        );
+        old.account(
+            "studio",
+            "beta",
+            "sharedco.example",
+            json!({
+                "company": "Shared Co", "contact": "Nora Vale",
+                "email": "nora@sharedco.example", "verification": "valid",
+                "verified_date": "2026-12-03", "status": "replied",
+                "last_touch": "2026-12-10",
+                "history": [
+                    {"event": "research", "date": "2026-12-02"},
+                    {"event": "interested", "date": "2026-12-10"}
+                ],
+            }),
+        );
+        old.account(
+            "studio",
+            "alpha",
+            "tieco.example",
+            json!({
+                "company": "Tie Co", "contact": "Milo Hart",
+                "email": "milo@tieco.example", "verification": "valid",
+                "verified_date": "2026-12-03", "status": "contacted", "touches": 1,
+                "first_contact": "2026-12-01", "last_touch": "2026-12-01",
+                "history": [
+                    {"event": "research", "date": "2026-11-30"},
+                    {"event": "contacted", "date": "2026-12-01"}
+                ],
+            }),
+        );
+        old.account(
+            "studio",
+            "beta",
+            "tieco.example",
+            json!({
+                "company": "Tie Co", "contact": "Rhea Shaw",
+                "email": "rhea@tieco.example", "verification": "valid",
+                "verified_date": "2026-12-03", "status": "contacted", "touches": 1,
+                "first_contact": "2026-12-09", "last_touch": "2026-12-09",
+                "history": [
+                    {"event": "research", "date": "2026-11-30"},
+                    {"event": "contacted", "date": "2026-12-09"}
+                ],
+            }),
+        );
+        let (mut s, _dir) = test_db();
+        let report = old.import(&mut s);
+        let status_of = |name: &str| -> Status {
+            s.read()
+                .query_row(
+                    "SELECT l.status FROM leads l JOIN people p ON p.id = l.person_id
+                     WHERE p.name = ?1",
+                    [name],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(status_of("Nora Vale"), Status::Replied);
+        assert_eq!(status_of("Owen Achterberg"), Status::NotReady);
+        assert_eq!(status_of("Rhea Shaw"), Status::Waiting);
+        assert_eq!(status_of("Milo Hart"), Status::NotReady);
+        assert!(
+            report
+                .unresolved
+                .iter()
+                .any(|line| line.contains("Owen Achterberg") && line.contains("Shared Co")),
+            "{:?}",
+            report.unresolved
+        );
+        assert!(
+            report
+                .unresolved
+                .iter()
+                .any(|line| line.contains("Milo Hart") && line.contains("Tie Co")),
+            "{:?}",
+            report.unresolved
+        );
+    }
+
+    #[test]
+    fn sources_locations_and_pending_lookups_follow_the_rules() {
+        let old = TestOld::new();
+        old.campaign("studio", "spring");
+        old.account(
+            "studio",
+            "spring",
+            "kestrelfoods.example",
+            json!({
+                "contact": "Owen Achterberg", "source_url": "",
+                "city": "Dublin", "country": "Ireland",
+                "contacts": [{
+                    "contact": "Nora Vale", "role": "Operations Manager",
+                    "city": "Cork", "country": "Ireland",
+                }],
+            }),
+        );
+        let pending = json!({"result": {"output": {"items": []}}});
+        old.crm("studio", "spring")
+            .execute(
+                "INSERT INTO research VALUES('spring', 'req-old-pending', 'kestrelfoods.example',
+                   'email', 'fixture', 100, '2026-12-03', 'pending', ?1, 'old-call')",
+                [pending.to_string()],
+            )
+            .unwrap();
+        let (mut s, _dir) = test_db();
+        old.import(&mut s);
+        let company: (String, String) = s
+            .read()
+            .query_row(
+                "SELECT city, country FROM companies WHERE domain = 'kestrelfoods.example'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(company, ("Dublin".into(), "Ireland".into()));
+        let main: (String, String, String) = s
+            .read()
+            .query_row(
+                "SELECT city, country, source_url FROM people WHERE name = 'Owen Achterberg'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(main, (String::new(), String::new(), String::new()));
+        let contact: (String, String) = s
+            .read()
+            .query_row(
+                "SELECT city, country FROM people WHERE name = 'Nora Vale'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(contact, ("Cork".into(), "Ireland".into()));
+        let state: LookupState = s
+            .read()
+            .query_row(
+                "SELECT state FROM lookups WHERE idem_key = 'req-old-pending'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, LookupState::Held);
+    }
 }
