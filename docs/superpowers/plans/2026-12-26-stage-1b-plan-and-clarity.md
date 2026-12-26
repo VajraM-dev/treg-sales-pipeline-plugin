@@ -48,7 +48,7 @@ ALTER TABLE campaign_companies ADD COLUMN fit_reason TEXT NOT NULL DEFAULT '';
 - A company in a campaign is not checked, `yes` or `no`, always with a reason when checked.
 - Lookups for each company skip `no`, and count them as skipped. In a campaign that is in an approved plan they also skip companies that are not checked. Lookups for each person skip people at a `no` company.
 - A person whose known country is not in the campaign's countries is not saved and counts as skipped. A person without a known country is saved.
-- `find_people` also sends `"country":"{company.country}"`. The field is left out when the company's country is not known. Today a missing placeholder skips the call; for this one field it must only drop the field.
+- `find_people` also sends the two-letter code of the company's country as `country`. The field is left out when it is not known. Today a missing placeholder skips the call; for this one field it must only drop the field.
 
 ## Service
 

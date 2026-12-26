@@ -59,21 +59,22 @@ codex plugin add sales-pipeline@sales-tools
 ```
 
 Start a new session and ask it to set up Sales Pipeline. It tells you before installing the program.
-The skills are `setup`, `find` and `write`.
+The skills are `setup`, `campaign` and `write`.
 
 ## Your first campaign
 
-1. **Profile.** Say who is selling: name, signature and postal address. Some countries require the address.
-2. **Bet.** One idea to test: a kind of company, its problem, who owns that problem, your offer and the
-   countries. The agent can suggest one with evidence.
-3. **Budget.** The agent shows the likely and the maximum cost. You approve an amount on the Bets page, or with
-   `pipeline budget approve <bet> <usd>` in your own terminal. The agent cannot approve it. Then start the bet.
-4. **Research.** The agent finds companies, reasons to write now, people and checked email addresses. Each lead
-   gets a fit with a reason. What is missing is shown.
-5. **Write.** The agent drafts. You read and edit each message on the Today page.
-6. **Send.** Copy the message, send it from your own mailbox, then press "I sent it".
-7. **Follow up.** Today shows who to answer and who needs a follow-up: after 4 working days, then after 5 more.
-8. **Learn.** From 50 people contacted, review the bet: keep it, change it or stop.
+Tell the agent: "Start a sales campaign for me." Then:
+
+1. **You explain.** It asks what you sell, who has the problem and in which countries.
+2. **It suggests.** Two or three campaigns, each with a reason. Pick one, several or all.
+3. **You see the plan.** The Plan page shows the campaigns, the five steps, the cost and what it will never do.
+4. **You approve once.** Set one amount for everything and press "Approve and start". The agent cannot approve it.
+5. **It runs on its own.** It finds companies, checks them for free, finds the right people, checks their email
+   addresses and writes the messages. You can follow each step on the Plan page, and stop at any time.
+   More money goes to the campaign that finds the most good people. The total never goes over your amount.
+6. **You read, edit and send.** Copy a message from Today, send it from your own mailbox, press "I sent it".
+7. **You follow up.** Today shows who to answer and who needs a follow-up: after 4 working days, then after 5 more.
+8. **You learn.** From 50 people contacted, review the campaign: keep it, change it or stop.
 
 To use the "Ask Claude" buttons, tell the agent to listen for dashboard requests.
 
@@ -106,7 +107,7 @@ installation and explains each fix.
 ## Paid research
 
 Lookups use your own [Treg](https://treg.to/llms.txt) sign-in. You see the likely and maximum cost and
-approve a budget first. Each bet has its own budget, and a lookup that could go over it does not run.
+approve one amount first. A lookup that could go over it does not run.
 Everything else works without Treg.
 
 ## Opt-outs

@@ -1,7 +1,7 @@
 # Sales Pipeline 2.0: design
 
 Date: 2026-12-26
-Status: approved
+Status: approved. Changed by [Stage 1b](../plans/2026-12-26-stage-1b-plan-and-clarity.md): people see "campaign" instead of "bet", one approved plan and budget covers several campaigns, companies are checked before people are paid for, and Today shows everyone who is ready.
 Licence: MIT
 
 ## 1. Purpose
