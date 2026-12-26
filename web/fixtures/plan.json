@@ -1,0 +1,104 @@
+{
+  "plan_id": 1,
+  "state": "approved",
+  "suggested_micro": 10000000,
+  "limit_micro": 10000000,
+  "charged_micro": 1200000,
+  "reserved_micro": 50000,
+  "left_micro": 8750000,
+  "unallocated_micro": 4000000,
+  "campaigns": [
+    {
+      "campaign_id": 1,
+      "title": "Order desks at wholesalers",
+      "segment": "food wholesaler",
+      "buyer": "Head of operations, Owner",
+      "countries": [
+        "Ireland",
+        "France"
+      ],
+      "evidence": "Six wholesalers advertised order-desk jobs in the last month.",
+      "allocated_micro": 4000000,
+      "charged_micro": 900000,
+      "reserved_micro": 50000,
+      "left_micro": 3050000,
+      "companies": 14,
+      "companies_fit": 9,
+      "people": 12,
+      "ready": 6
+    },
+    {
+      "campaign_id": 2,
+      "title": "Booking teams at tour operators",
+      "segment": "tour operator",
+      "buyer": "Operations manager",
+      "countries": [
+        "Ireland"
+      ],
+      "evidence": "",
+      "allocated_micro": 2000000,
+      "charged_micro": 300000,
+      "reserved_micro": 0,
+      "left_micro": 1700000,
+      "companies": 10,
+      "companies_fit": 5,
+      "people": 4,
+      "ready": 1
+    }
+  ],
+  "steps": [
+    {
+      "number": 1,
+      "title": "Find companies",
+      "detail": "Search for companies in your countries that match each campaign.",
+      "state": "done",
+      "note": "24 found"
+    },
+    {
+      "number": 2,
+      "title": "Check the companies",
+      "detail": "Read each company's website and drop those that do not fit, before paying for people.",
+      "state": "done",
+      "note": "14 fit"
+    },
+    {
+      "number": 3,
+      "title": "Find the right people",
+      "detail": "Look up people in the right role, and check that they still work there.",
+      "state": "doing",
+      "note": ""
+    },
+    {
+      "number": 4,
+      "title": "Find and check emails",
+      "detail": "Only for people who fit.",
+      "state": "todo",
+      "note": ""
+    },
+    {
+      "number": 5,
+      "title": "Write the first emails",
+      "detail": "One writes, another reviews. You read, edit and send.",
+      "state": "todo",
+      "note": ""
+    }
+  ],
+  "log": [
+    {
+      "at": "2027-01-12T09:40:00Z",
+      "campaign_id": 1,
+      "campaign": "Order desks at wholesalers",
+      "text": "Moved $1.00 here: 6 good leads for $0.90, the other campaign found 1."
+    },
+    {
+      "at": "2027-01-12T09:10:00Z",
+      "campaign_id": null,
+      "campaign": null,
+      "text": "Approved $10.00."
+    }
+  ],
+  "summary": "",
+  "created_at": "2027-01-12T09:00:00Z",
+  "approved_at": "2027-01-12T09:10:00Z",
+  "ended_at": null
+}
