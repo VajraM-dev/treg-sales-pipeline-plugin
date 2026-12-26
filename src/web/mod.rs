@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Path};
+use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -24,12 +24,6 @@ const INDEX: &[u8] = include_bytes!("../../web/index.html");
 const CSS: &[u8] = include_bytes!("../../web/app.css");
 const JS: &[u8] = include_bytes!("../../web/app.js");
 const FONT: &[u8] = include_bytes!("../../web/font.woff2");
-const FIXTURE_STATE: &[u8] = include_bytes!("../../web/fixtures/state.json");
-const FIXTURE_TODAY: &[u8] = include_bytes!("../../web/fixtures/today.json");
-const FIXTURE_BOARD: &[u8] = include_bytes!("../../web/fixtures/board.json");
-const FIXTURE_BETS: &[u8] = include_bytes!("../../web/fixtures/bets.json");
-const FIXTURE_CONTACTS: &[u8] = include_bytes!("../../web/fixtures/contacts.json");
-const FIXTURE_CONTACT: &[u8] = include_bytes!("../../web/fixtures/contact.json");
 
 #[derive(Clone)]
 pub struct AppState {
@@ -60,17 +54,13 @@ struct ServerFile {
 }
 
 pub fn router(state: AppState) -> Router {
-    let mut routes: Router<AppState> = Router::new()
+    Router::new()
         .route("/", get(root))
         .route("/app.css", get(css))
         .route("/app.js", get(js))
         .route("/font.woff2", get(font))
         .merge(api::routes())
-        .fallback(not_found);
-    if cfg!(debug_assertions) {
-        routes = routes.route("/fixtures/{name}", get(fixture));
-    }
-    routes
+        .fallback(not_found)
         .with_state(state.clone())
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(state, auth::check))
@@ -105,19 +95,6 @@ async fn js() -> Response {
 
 async fn font() -> Response {
     asset(FONT, "font/woff2")
-}
-
-async fn fixture(Path(name): Path<String>) -> Response {
-    let bytes = match name.as_str() {
-        "state.json" => FIXTURE_STATE,
-        "today.json" => FIXTURE_TODAY,
-        "board.json" => FIXTURE_BOARD,
-        "bets.json" => FIXTURE_BETS,
-        "contacts.json" => FIXTURE_CONTACTS,
-        "contact.json" => FIXTURE_CONTACT,
-        _ => return missing_response(),
-    };
-    asset(bytes, "application/json")
 }
 
 async fn not_found() -> Response {

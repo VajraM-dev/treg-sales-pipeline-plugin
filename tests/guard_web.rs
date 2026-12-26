@@ -202,12 +202,11 @@ async fn requests_without_every_proof_are_refused() {
 }
 
 #[tokio::test]
-async fn release_builds_do_not_serve_the_fixtures() {
+async fn the_fixtures_are_not_served() {
     let app = site().await.app;
     let path = "/fixtures/state.json";
     let (status, ..) = send(&app, "GET", path, &[("host", HOST)], "").await;
-    let expected = if cfg!(debug_assertions) { 200 } else { 404 };
-    assert_eq!(status.as_u16(), expected);
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

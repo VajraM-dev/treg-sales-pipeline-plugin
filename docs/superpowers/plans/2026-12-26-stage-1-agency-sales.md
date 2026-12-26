@@ -329,7 +329,7 @@ Exit codes: 0 success, 1 failure, 2 incorrect use, 3 a person must decide.
 
 ### Local server
 
-The server binds `127.0.0.1`, port 4777 or the next free one. There is no cookie, because browsers send cookies to every port on 127.0.0.1. The start address is `http://127.0.0.1:PORT/#c=CODE`. The code is 32 random bytes in hex and works once, for 2 minutes. The page removes it from the address, exchanges it for the token, keeps the token in `sessionStorage` and sends it as `X-Pipeline-Token`. Every route needs a matching Host. Every `/api` route except `/api/session` also needs the token. Every POST and DELETE also needs a matching Origin and the header `X-Pipeline: 1`. `/` and its static files hold no data. Release builds do not serve the fixtures. Without a valid token the page says "Open the dashboard with: pipeline open". Bodies are limited to 64 KB. Responses use the output shape above.
+The server binds `127.0.0.1`, port 4777 or the next free one. There is no cookie, because browsers send cookies to every port on 127.0.0.1. The start address is `http://127.0.0.1:PORT/#c=CODE`. The code is 32 random bytes in hex and works once, for 2 minutes. The page removes it from the address, exchanges it for the token, keeps the token in `sessionStorage` and sends it as `X-Pipeline-Token`. Every route needs a matching Host. Every `/api` route except `/api/session` also needs the token. Every POST and DELETE also needs a matching Origin and the header `X-Pipeline: 1`. `/` and its static files hold no data. The fixtures are not served. Without a valid token the page says "Open the dashboard with: pipeline open". Bodies are limited to 64 KB. Responses use the output shape above.
 
 | Method and path | Body | Calls |
 |---|---|---|
@@ -543,7 +543,7 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 **Model:** DeepSeek · **Files:** `web/index.html`, `web/app.css`, `web/app.js`, `web/font.woff2`
 
 - [ ] Rebuild the mockup's Today, Pipeline, Bets and Contacts pages, the contact panel and the "Ask Claude" controls. Match its layout, colours, wording, keys and Undo behaviour. Leave out Releases, Places and Market.
-- [ ] Load data from `/api/*` in the contract. With `?fixtures` in the address, load `fixtures/*.json` instead.
+- [ ] Load data from `/api/*` in the contract.
 - [ ] Build elements with `textContent`. Do not use `innerHTML`, inline scripts or inline styles, because the security policy blocks them.
 - [ ] Links open only when they start with `https://`, with `rel="noopener noreferrer"`.
 - [ ] Add what the mockup lacks: the required footer lines under each message, the Opportunities list on Bets, a reply form with a text box, a deal value form for Won, the reason behind each budget amount, and loading, empty, error and "no agent connected" states.
