@@ -1,0 +1,355 @@
+'use strict';
+const { test: base, expect } = require('@playwright/test');
+const { start } = require('./server');
+
+// Every test gets fresh data, and fails on a script error, a blocked resource or a browser dialog.
+const test = base.extend({
+  app: async ({ page }, use) => {
+    const app = await start();
+    const problems = [];
+    page.on('pageerror', e => problems.push(e.message));
+    page.on('console', m => { if (/Content Security Policy/i.test(m.text())) problems.push(m.text()); });
+    page.on('dialog', d => { problems.push('dialog: ' + d.message()); d.dismiss(); });
+    await use(app);
+    await app.stop();
+    expect(problems).toEqual([]);
+  }
+});
+
+const open = async (page, app) => {
+  await page.goto(app.url);
+  await expect(page.locator('.rail h1')).toHaveText('4 people today');
+};
+const nav = (page, name) => page.getByRole('navigation').getByRole('button', { name }).click();
+const heading = page => page.locator('#today .head h1');
+const message = page => page.getByRole('textbox', { name: 'Message' });
+const column = (page, status) => page.locator(`#pipe [data-s="${status}"]`);
+const card = (page, name) => page.locator('#pipe .k', { hasText: name });
+const posted = (app, path) => app.requests.filter(r => r.path === path);
+const toast = page => page.locator('#toast');
+
+async function drag(page, from, to) {
+  const a = await from.boundingBox();
+  const b = await to.boundingBox();
+  await page.mouse.move(a.x + 20, a.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width / 2, b.y + 60, { steps: 12 });
+  await page.mouse.up();
+}
+
+test('all four pages load', async ({ page, app }) => {
+  await open(page, app);
+  await expect(heading(page)).toHaveText('Ines Fabre');
+  await nav(page, 'Pipeline');
+  await expect(page.locator('#pipe .k')).toHaveCount(11);
+  await nav(page, 'Bets');
+  await expect(page.locator('#bets .bet')).toHaveCount(4);
+  await nav(page, 'Contacts');
+  await expect(page.locator('#ct tr')).toHaveCount(app.db.contacts.people.length);
+});
+
+test('a card dragged with the mouse changes column, and Undo puts it back', async ({ page, app }) => {
+  await open(page, app);
+  await nav(page, 'Pipeline');
+  await drag(page, card(page, 'Mara Lindqvist'), column(page, 'waiting'));
+  await expect(column(page, 'waiting').locator('.k', { hasText: 'Mara Lindqvist' })).toBeVisible();
+  expect(posted(app, '/api/leads/3/status')[0].body).toEqual({ to: 'waiting', detail: { type: 'none' } });
+  await toast(page).getByRole('button', { name: 'Undo' }).click();
+  await expect(column(page, 'ready').locator('.k', { hasText: 'Mara Lindqvist' })).toBeVisible();
+  expect(posted(app, '/api/undo')).toHaveLength(1);
+});
+
+test('dragging someone who is not ready to Ready is refused', async ({ page, app }) => {
+  await open(page, app);
+  await nav(page, 'Pipeline');
+  await drag(page, card(page, 'Jonas Weil'), column(page, 'ready'));
+  await expect(toast(page)).toContainText('Jonas Weil is not ready');
+  expect(app.requests).toHaveLength(0);
+});
+
+const followUps = [
+  ['replied', 'Log a reply', async d => d.getByLabel('What they said').fill('Send an example'), 'Save reply',
+    { to: 'replied', detail: { type: 'reply', kind: 'interested', text: 'Send an example', until: null } }],
+  ['meeting', 'Meeting: pick a date', async d => d.getByLabel('Date (optional)').fill('2027-01-20'), 'Save meeting',
+    { to: 'meeting', detail: { type: 'meeting', on: '2027-01-20' } }],
+  ['snoozed', 'Snooze: until when?', async d => d.getByLabel('Until when?').selectOption('week'), 'Snooze',
+    { to: 'snoozed', detail: { type: 'snooze', until: '2027-01-19' } }],
+  ['closed', 'Close this lead', async d => d.getByLabel('Deal value').fill('1200.50'), 'Save outcome',
+    { to: 'closed', detail: { type: 'won', minor: 120050, currency: 'USD' } }]
+];
+for (const [status, title, fill, submit, body] of followUps) {
+  test(`status menu: ${status} asks its follow-up question`, async ({ page, app }) => {
+    await open(page, app);
+    await nav(page, 'Pipeline');
+    const select = page.getByLabel('Status of Mara Lindqvist');
+    const dialog = page.getByRole('dialog', { name: title });
+    await select.selectOption(status);
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    await expect(select).toHaveValue('ready');
+    expect(app.requests).toHaveLength(0);
+    await select.selectOption(status);
+    await fill(dialog);
+    await dialog.getByRole('button', { name: submit }).click();
+    await expect(dialog).toBeHidden();
+    await expect(column(page, status).locator('.k', { hasText: 'Mara Lindqvist' })).toBeVisible();
+    expect(posted(app, '/api/leads/3/status')[0].body).toEqual(body);
+  });
+}
+
+test('J and K move between people', async ({ page, app }) => {
+  await open(page, app);
+  await page.keyboard.press('j');
+  await expect(heading(page)).toHaveText('Owen Achterberg');
+  await page.keyboard.press('k');
+  await expect(heading(page)).toHaveText('Ines Fabre');
+});
+
+test('C copies, S marks sent, H snoozes, X skips', async ({ page, context, app }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, app);
+  await page.keyboard.press('c');
+  await expect(toast(page)).toContainText('Message copied');
+  await page.keyboard.press('s');
+  await expect(heading(page)).toHaveText('Owen Achterberg');
+  expect(posted(app, '/api/leads/1/sent')).toHaveLength(1);
+  await page.keyboard.press('h');
+  await expect(page.getByRole('dialog', { name: 'Snooze: until when?' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('x');
+  await expect(heading(page)).toHaveText('Mara Lindqvist');
+  expect(posted(app, '/api/leads/2/skip')).toHaveLength(1);
+});
+
+test('the keys do nothing while typing', async ({ page, app }) => {
+  await open(page, app);
+  for (const box of [message(page), page.getByLabel('Tell Claude what to change')]) {
+    await box.click();
+    await box.pressSequentially('jkcshx');
+    await expect.poll(() => box.evaluate(n => n.value ?? n.textContent)).toContain('jkcshx');
+    await expect(heading(page)).toHaveText('Ines Fabre');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  }
+  expect(app.requests.filter(r => !r.path.endsWith('/message'))).toHaveLength(0);
+});
+
+test('contact panel shows the whole story', async ({ page, app }) => {
+  await open(page, app);
+  await nav(page, 'Contacts');
+  await page.getByRole('button', { name: 'Hugo Perrin' }).click();
+  const panel = page.getByRole('dialog', { name: 'Hugo Perrin' });
+  await expect(panel).toContainText('hugo@maisontellier.example');
+  await expect(panel).toContainText('We started our own project in autumn');
+  await panel.getByRole('button', { name: 'Close' }).click();
+  await expect(panel).toBeHidden();
+});
+
+// BUG: the confirmation is a toast outside the modal panel, so it is behind the backdrop and cannot be clicked.
+for (const [button, confirm, method, path] of [
+  ['Do not contact again', 'Yes, stop contact', 'POST', '/api/contacts/11/optout'],
+  ['Delete their data', 'Yes, delete', 'DELETE', '/api/contacts/11']
+]) {
+  test(`contact panel: "${button}" can be confirmed`, async ({ page, app }) => {
+    test.fail();
+    await open(page, app);
+    await nav(page, 'Contacts');
+    await page.getByRole('button', { name: 'Hugo Perrin' }).click();
+    await page.getByRole('button', { name: button }).click();
+    await page.getByText(confirm).click({ timeout: 3000 });
+    await expect.poll(() => posted(app, path).map(r => r.method)).toEqual([method]);
+  });
+}
+
+test('search and filters', async ({ page, app }) => {
+  await open(page, app);
+  await nav(page, 'Contacts');
+  const rows = page.locator('#ct tr');
+  await expect(rows).toHaveCount(app.db.contacts.people.length);
+  await page.getByLabel('Search contacts').fill('kestrel');
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('Owen Achterberg');
+  await page.getByLabel('Search contacts').fill('nobody at all');
+  await expect(page.locator('#cn')).toContainText('Nobody matches');
+  await page.getByLabel('Search contacts').fill('');
+  await page.getByRole('button', { name: 'Never contacted' }).click();
+  const never = app.db.contacts.people.filter(c => !c.last_contact).length;
+  await expect(rows).toHaveCount(never);
+  await expect(page.getByRole('button', { name: 'Never contacted' })).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('a slow, older answer does not replace newer search results', async ({ page, app }) => {
+  // BUG: contact requests have no sequence check, so whichever answer arrives last wins.
+  test.fail();
+  let release;
+  const held = new Promise(done => { release = done; });
+  await page.route(url => url.pathname === '/api/contacts' && !url.searchParams.get('q'), async route => {
+    await held;
+    await route.continue();
+  });
+  await open(page, app);
+  await nav(page, 'Contacts');
+  await page.getByLabel('Search contacts').fill('kestrel');
+  await expect(page.locator('#ct tr')).toHaveText(/Owen Achterberg/);
+  const late = page.waitForResponse(r => new URL(r.url()).searchParams.get('q') === '');
+  release();
+  await (await late).finished();
+  await page.evaluate(() => new Promise(done => setTimeout(done, 1000)));
+  expect(await page.locator('#ct tr').count()).toBe(1);
+});
+
+test('copy includes the footer lines and leaves out the checks', async ({ page, context, app }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, app);
+  await page.keyboard.press('j');
+  await page.getByRole('button', { name: 'Copy message' }).click();
+  await expect(toast(page)).toContainText('Message copied');
+  const lead = app.db.today.followups[0];
+  const copied = (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n');
+  expect(copied).toBe(lead.message.body + '\n\n' + lead.message.footer.join('\n'));
+  expect(lead.checks.length).toBeGreaterThan(0);
+  for (const check of lead.checks) expect(copied).not.toContain(check);
+});
+
+test('Enter in the message keeps its line breaks through copy and save', async ({ page, context, app }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, app);
+  const before = app.db.today.replies[0].message.body;
+  await message(page).click();
+  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Regards,');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Alex');
+  const expected = before + '\n\nRegards,\nAlex';
+  await page.getByRole('button', { name: 'Copy message' }).click();
+  await expect.poll(() => posted(app, '/api/leads/1/message').at(-1)?.body.body).toBe(expected);
+  expect((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n')).toBe(expected);
+  await page.reload();
+  await expect.poll(() => message(page).innerText()).toBe(expected);
+});
+
+test('a name that looks like HTML stays text', async ({ page, app }) => {
+  const evil = '<img src=x onerror=alert(1)>';
+  const { db } = app;
+  for (const row of [db.today.replies[0], db.board.cards[0], db.contacts.people[0]]) row.name = evil;
+  const asked = [];
+  page.on('request', r => asked.push(new URL(r.url()).pathname));
+  await open(page, app);
+  await expect(heading(page)).toHaveText(evil);
+  await nav(page, 'Pipeline');
+  await expect(card(page, evil)).toBeVisible();
+  await page.getByLabel(`Status of ${evil}`).selectOption('waiting');
+  await expect(toast(page)).toContainText(evil);
+  await nav(page, 'Contacts');
+  await page.getByRole('button', { name: evil }).click();
+  await expect(page.getByRole('dialog', { name: evil })).toBeVisible();
+  await expect(page.locator('img')).toHaveCount(0);
+  expect(asked).not.toContain('/x');
+});
+
+async function tabTo(page, locator) {
+  for (let i = 0; i < 80; i++) {
+    if (await locator.evaluate(n => n === document.activeElement)) return;
+    await page.keyboard.press('Tab');
+  }
+  throw new Error('Tab never reached ' + locator);
+}
+
+test('keyboard only: change pages, open and close dialogs, focus returns', async ({ page, app }) => {
+  await open(page, app);
+  await tabTo(page, page.getByRole('button', { name: 'Snooze' }));
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('combobox', { name: 'Until when?' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Snooze' })).toBeFocused();
+
+  await tabTo(page, page.getByRole('navigation').getByRole('button', { name: 'Contacts' }));
+  await page.keyboard.press('Enter');
+  const person = page.getByRole('button', { name: 'Hugo Perrin' });
+  await expect(person).toBeVisible();
+  await tabTo(page, person);
+  await page.keyboard.press('Enter');
+  const panel = page.getByRole('dialog', { name: 'Hugo Perrin' });
+  await expect(panel).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(panel).toBeHidden();
+  await expect(person).toBeFocused();
+
+  await tabTo(page, page.getByRole('navigation').getByRole('button', { name: 'Pipeline' }));
+  await page.keyboard.press('Enter');
+  const select = page.getByLabel('Status of Mara Lindqvist');
+  await expect(select).toBeVisible();
+  await tabTo(page, select);
+  await page.keyboard.press('s'); // type-ahead picks Snoozed
+  await expect(page.getByRole('dialog', { name: 'Snooze: until when?' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(select).toBeFocused();
+  await expect(select).toHaveValue('ready');
+});
+
+test('keyboard only: focus returns after a dialog is saved', async ({ page, app }) => {
+  // BUG: saving redraws the board, and focus falls to the page body.
+  test.fail();
+  await open(page, app);
+  await nav(page, 'Pipeline');
+  const select = page.getByLabel('Status of Mara Lindqvist');
+  await select.focus();
+  await page.keyboard.press('s');
+  await tabTo(page, page.getByRole('dialog').getByRole('button', { name: 'Snooze' }));
+  await page.keyboard.press('Enter');
+  await expect(column(page, 'snoozed').locator('.k', { hasText: 'Mara Lindqvist' })).toBeVisible();
+  await expect(select).toBeFocused({ timeout: 2000 });
+});
+
+test('reduced motion turns transitions off', async ({ page, app }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await open(page, app);
+  const moving = await page.evaluate(() => [...document.querySelectorAll('*')]
+    .filter(n => getComputedStyle(n).transitionDuration.split(',').some(d => parseFloat(d) > 0))
+    .map(n => n.tagName + '.' + n.className));
+  expect(moving).toEqual([]);
+});
+
+test('390 pixels wide without sideways scrolling', async ({ page, app }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, app);
+  const fits = async where => {
+    const wide = await page.evaluate(() => [document.documentElement, document.querySelector('.view.on'),
+      ...document.querySelectorAll('dialog[open]')]
+      .filter(n => n.scrollWidth > n.clientWidth).map(n => `${n.id || n.tagName} ${n.scrollWidth}>${n.clientWidth}`));
+    expect.soft(wide, where).toEqual([]);
+  };
+  await fits('today');
+  await page.getByRole('button', { name: 'Snooze' }).click();
+  await fits('snooze dialog');
+  await page.keyboard.press('Escape');
+  await nav(page, 'Pipeline');
+  await expect(page.locator('#pipe .k').first()).toBeVisible();
+  await fits('pipeline'); // the five columns scroll inside their own strip
+  await nav(page, 'Bets');
+  await expect(page.locator('#bets .bet').first()).toBeVisible();
+  await fits('bets');
+  await nav(page, 'Contacts');
+  await expect(page.locator('#ct tr').first()).toBeVisible();
+  await fits('contacts');
+  await page.getByRole('button', { name: 'Hugo Perrin' }).click();
+  await fits('contact panel');
+});
+
+test('the agent badge changes without a new revision', async ({ page, app }) => {
+  await open(page, app);
+  const badge = page.locator('#lv');
+  await expect(badge).toHaveText('Claude is listening');
+  app.db.state.agent = 'away';
+  await expect(badge).toHaveText('No agent connected', { timeout: 6000 });
+});
+
+test('the page says when the server stops and recovers when it returns', async ({ page, app }) => {
+  await open(page, app);
+  await app.stop();
+  await expect(page.locator('#notice')).toContainText('Sales Pipeline has stopped', { timeout: 10000 });
+  app.db.today.replies[0].name = 'Ines Fabre-Lund';
+  await app.restart();
+  await expect(page.locator('#notice')).toBeHidden({ timeout: 10000 });
+  await expect(heading(page)).toHaveText('Ines Fabre-Lund');
+});
