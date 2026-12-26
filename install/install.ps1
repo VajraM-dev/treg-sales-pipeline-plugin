@@ -32,17 +32,15 @@ switch -Regex (([string]$arch).ToUpperInvariant()) {
   default { Fail "Unsupported processor: $arch. This installer supports 64-bit Windows." }
 }
 
+$releases = 'https://github.com/VajraM-dev/treg-sales-pipeline-plugin/releases'
 $version = $env:PIPELINE_VERSION
-if ([string]::IsNullOrEmpty($version)) {
-  $version = '2.0.0'
-}
-$tag = $version
-if (-not $tag.StartsWith('v')) {
-  $tag = "v$tag"
-}
 $baseUrl = $env:PIPELINE_BASE_URL
 if ([string]::IsNullOrEmpty($baseUrl)) {
-  $baseUrl = "https://github.com/VajraM-dev/treg-sales-pipeline-plugin/releases/download/$tag"
+  if ([string]::IsNullOrEmpty($version)) {
+    $baseUrl = "$releases/latest/download"
+  } else {
+    $baseUrl = "$releases/download/v" + $version.TrimStart('v')
+  }
 }
 $baseUrl = $baseUrl.TrimEnd('/')
 
