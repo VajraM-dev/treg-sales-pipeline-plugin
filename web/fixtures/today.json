@@ -80,7 +80,25 @@
           "title": "Email verified",
           "text": ""
         }
-      ]
+      ],
+      "industry": "Travel",
+      "size": "51-200",
+      "domain": "bluefen.example",
+      "source_label": "Company team page",
+      "source_url": "https://bluefen.example/team",
+      "found_on": "2027-01-04",
+      "signals": [
+        {
+          "id": 1,
+          "company_id": 1,
+          "fact": "Doubled the support team in a year.",
+          "label": "Company team page",
+          "url": "https://bluefen.example/team",
+          "dated_on": "2027-01-04",
+          "checked_on": "2027-01-12"
+        }
+      ],
+      "warning": null
     }
   ],
   "followups": [
@@ -167,7 +185,25 @@
           "title": "Found",
           "text": "Warehouse opening news"
         }
-      ]
+      ],
+      "industry": "Travel",
+      "size": "51-200",
+      "domain": "kestrelfoods.example",
+      "source_label": "Company team page",
+      "source_url": "https://kestrelfoods.example/team",
+      "found_on": "2027-01-04",
+      "signals": [
+        {
+          "id": 2,
+          "company_id": 2,
+          "fact": "Opened a second warehouse and is hiring stock planners.",
+          "label": "Company news",
+          "url": "https://kestrelfoods.example/news/second-warehouse",
+          "dated_on": "2027-01-04",
+          "checked_on": "2027-01-12"
+        }
+      ],
+      "warning": null
     }
   ],
   "first_messages": [
@@ -247,7 +283,25 @@
           "title": "Found",
           "text": "4 order-desk job ads"
         }
-      ]
+      ],
+      "industry": "Travel",
+      "size": "51-200",
+      "domain": "harbourpine.example",
+      "source_label": "Company team page",
+      "source_url": "https://harbourpine.example/team",
+      "found_on": "2027-01-04",
+      "signals": [
+        {
+          "id": 3,
+          "company_id": 3,
+          "fact": "Posted 4 order-desk jobs in the last 3 weeks.",
+          "label": "Careers page",
+          "url": "https://harbourpine.example/careers",
+          "dated_on": "2027-01-08",
+          "checked_on": "2027-01-12"
+        }
+      ],
+      "warning": null
     },
     {
       "lead_id": 4,
@@ -325,7 +379,26 @@
           "title": "Found",
           "text": "Press release"
         }
-      ]
+      ],
+      "industry": "Travel",
+      "size": "51-200",
+      "domain": "aldersupply.example",
+      "source_label": "Company team page",
+      "source_url": "https://aldersupply.example/team",
+      "found_on": "2027-01-04",
+      "signals": [
+        {
+          "id": 4,
+          "company_id": 4,
+          "fact": "Announced a new finance system, going live in April.",
+          "label": "Press release",
+          "url": "https://aldersupply.example/press/finance-system",
+          "dated_on": "2027-01-05",
+          "checked_on": "2027-01-12"
+        }
+      ],
+      "warning": null
     }
-  ]
+  ],
+  "suggested_today": 1
 }
