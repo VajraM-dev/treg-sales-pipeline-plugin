@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Sales Pipeline</title>
+  <link rel="stylesheet" href="app.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <select id="prof" aria-label="Profile"></select>
+    <nav aria-label="Pages">
+      <button type="button" data-v="today" aria-current="true">Today</button>
+      <button type="button" data-v="pipe">Pipeline</button>
+      <button type="button" data-v="bets" data-p="agency">Bets</button>
+      <button type="button" data-v="people" data-p="agency">Contacts</button>
+    </nav>
+    <span class="week" id="wk"></span>
+    <span class="live" id="lv" role="status">Loading…</span>
+  </header>
+  <div class="notice" id="notice" role="status" hidden></div>
+
+  <main class="view on" id="today">
+    <aside class="rail" aria-label="People today"></aside>
+    <div class="det"></div>
+  </main>
+
+  <main class="view" id="pipe">
+    <div class="ph">
+      <h1>Pipeline</h1>
+      <p>Drag a card, or use its status menu.</p>
+    </div>
+    <div class="cols"></div>
+    <div class="shelf"></div>
+  </main>
+
+  <main class="view" id="bets">
+    <h1>Bets</h1>
+    <p>Each bet is one idea about who has a problem you can solve. Counts stay as plain numbers until there is enough to judge.</p>
+    <div id="bets-list"></div>
+    <section id="opps" aria-label="Opportunities"></section>
+  </main>
+
+  <main class="view plc" id="people">
+    <div class="rh">
+      <div>
+        <h1>Contacts</h1>
+        <p class="sub">Everyone you have ever found, useful or not, with the full story.</p>
+      </div>
+      <button type="button" class="btn" id="export">Export to Excel</button>
+    </div>
+    <div class="find">
+      <input id="cs" type="search" aria-label="Search contacts" placeholder="Search name, company, industry or bet">
+      <div class="fil" id="cf" role="group" aria-label="Filter contacts">
+        <button type="button" data-filter="all" aria-pressed="true">All</button>
+        <button type="button" data-filter="contacted" aria-pressed="false">Contacted</button>
+        <button type="button" data-filter="never_contacted" aria-pressed="false">Never contacted</button>
+        <button type="button" data-filter="not_a_fit" aria-pressed="false">Not a fit</button>
+        <button type="button" data-filter="do_not_contact" aria-pressed="false">Do not contact</button>
+      </div>
+    </div>
+    <table class="lst">
+      <thead>
+        <tr><th>Person</th><th>Company</th><th>Industry</th><th>Found for</th><th>Last contact</th><th>Status</th></tr>
+      </thead>
+      <tbody id="ct"></tbody>
+    </table>
+    <div class="pager" id="cp" hidden>
+      <button type="button" class="btn s" id="cpp">Previous</button>
+      <span id="cpi"></span>
+      <button type="button" class="btn s" id="cpn">Next</button>
+    </div>
+    <p class="sub" id="cn" role="status"></p>
+  </main>
+
+  <dialog id="dr" aria-labelledby="drn"></dialog>
+  <dialog id="fd" aria-labelledby="fdn"></dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
