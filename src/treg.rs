@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::Result;
@@ -26,8 +27,24 @@ pub struct Price {
     pub free_left: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Method {
+    #[default]
+    Post,
+    /// Each field of the body is sent as its own query argument, and there is no body.
+    Get,
+}
+
 pub trait Treg {
-    fn call(&self, endpoint: &str, body: &Value, cap_micro: i64, idem_key: &str) -> Result<Reply>;
+    fn call(
+        &self,
+        method: Method,
+        endpoint: &str,
+        body: &Value,
+        cap_micro: i64,
+        idem_key: &str,
+    ) -> Result<Reply>;
     /// The price of one call that returns up to `rows` rows. `ceiling_micro` is the step's
     /// `max_usd`. A direct endpoint that could cost more, or does not say, is `needs_person`.
     fn price(&self, endpoint: &str, rows: u32, ceiling_micro: i64) -> Result<Price>;
@@ -49,7 +66,14 @@ impl TregCommand {
 }
 
 impl Treg for TregCommand {
-    fn call(&self, endpoint: &str, body: &Value, cap_micro: i64, idem_key: &str) -> Result<Reply> {
+    fn call(
+        &self,
+        method: Method,
+        endpoint: &str,
+        body: &Value,
+        cap_micro: i64,
+        idem_key: &str,
+    ) -> Result<Reply> {
         todo!()
     }
 

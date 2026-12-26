@@ -207,7 +207,8 @@ pub fn suppression::hit(conn: &Connection, values: &[&str]) -> Result<bool>; // 
 
 // treg
 pub struct Reply { pub result: serde_json::Value, pub charged_micro: Option<i64>, pub call_id: String, pub http_status: u16 }
-pub trait Treg { fn call(&self, endpoint: &str, body: &Value, cap_micro: i64, idem_key: &str) -> Result<Reply>;
+pub enum Method { Post, Get }                                               // Post is the default
+pub trait Treg { fn call(&self, method: Method, endpoint: &str, body: &Value, cap_micro: i64, idem_key: &str) -> Result<Reply>;
   fn price(&self, endpoint: &str, rows: u32, ceiling_micro: i64) -> Result<Price>; fn check(&self) -> Result<String>; }
 // max_micro is the cap for one call. likely_micro equals it when the usual cost is not known
 pub struct Price { pub likely_micro: i64, pub max_micro: i64, pub free_left: Option<u32> }
@@ -334,6 +335,7 @@ Field names above are examples. Task 12 records the real ones from the Treg cata
 - Paths are JSON pointers into `Reply.result`, which is the `result` object that `treg` prints. Without `list`, `map` reads that object itself.
 - For `company`, `map` may have `name`, `domain`, `industry`, `size`, `city` and `country`. For `person`: `name`, `role`, `city`, `country` and `url`, the source link. For `signal`: `fact`, `label`, `url` and `dated_on`.
 - For `email`, `map` has `email`. For `email_check`, `map` has `result`. An empty list or a null value there means the lookup is `empty`.
+- `method` is `"POST"` when left out, or `"GET"`. For GET, each top-level field of `body` becomes a query argument, so its values must be text, numbers or true/false. Anything else is a `usage` error before any call.
 - `max_usd` is required: our own ceiling for one call, as a decimal string. `rows` is the most rows one call can return, so it must equal the row limit in the body.
 - The cap for a call is `Price.max_micro`:
   - **Routed** (`endpoint.kind` is `routed`): the cap is `max_usd`, or a lower maximum if the catalog has one in a number field. Text in `cost.note` is not used. The likely cost is `cost.usd`, up to the cap. When `cost.usd` is missing, or is 0 with `varies`, the likely cost is the cap.
@@ -419,6 +421,7 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 | treg | No budget | `budget_missing`, no process started |
 | treg | Routed endpoint, no maximum in the catalog | cap is `max_usd`; a price of 0 that varies is not shown as free |
 | treg | Direct endpoint, worst case over `max_usd` or not stated | `needs_person`, no call made |
+| treg | GET step | one query argument per field, no body, its own key; a list or object in the body is refused before any call |
 | treg | `for_each` company | only companies linked to this bet, without do-not-contact domains |
 | treg | Cap would pass the budget by one millionth | `budget_exceeded`, no process started |
 | treg | Timeout, then retry | same idempotency key; one charge recorded |
@@ -474,6 +477,7 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 
 - [ ] Find `treg` only in absolute PATH folders, never the current folder.
 - [ ] Run `treg --json call <endpoint> --method POST --data @- -H "X-Treg-Route-Max-Cost: <usd>" -H "Idempotency-Key: <key>"` with the body on standard input and a 120 second limit. Pass arguments directly, without a shell.
+- [ ] For GET, use `--method GET` and one `--query name=value` argument per field of the body, with the same headers. Leave out `--data` and give the command an empty standard input.
 - [ ] Read `_treg.http_status`, `_treg.call_id` and `_treg.charged_micro`. A missing or negative charge is `None`.
 - [ ] A timeout returns `lookup_held`. The runner may retry with the same key within 24 hours; after that it stays held for a person.
 - [ ] `price` reads `treg catalog get <endpoint> --json`. Apply the price rules in "Recipe file": a routed endpoint uses our ceiling, and a direct endpoint must state its worst case.
@@ -525,6 +529,8 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 - [ ] Use only `treg catalog search` and `treg catalog get`, which are free. **Never run `treg call`.**
 - [ ] Define `find_companies`, `find_reasons`, `find_people` and `find_emails`. Start from `treg.companies.search`, `blitzapi.jobs.search`, `getleadsio.companies.funding.feed`, `treg.companies.news`, `tomba.companies.tech_stack`, `treg.people.search`, `treg.people.email.find` and `treg.people.email.verify`. For `find_reasons`, also add one reviews, one ads and one company-posts source.
 - [ ] Give every step a `max_usd`, low but enough for its `rows`, and send the same row limit in the body. For a direct endpoint, set it from the worst-case price.
+- [ ] Copy each endpoint's method from the catalog. Leave it out for POST.
+- [ ] Avoid direct per-result endpoints whose catalog entry states no row limit, because they stop with `needs_person`. Name any source dropped for this reason in the report.
 - [ ] Copy the real input names, ranges and output fields. Order steps by free first, then price. Note any field the catalog does not document.
 - [ ] Write invented sample answers for success, no result, pending, a missing charge and a malformed reply.
 - [ ] Gate: `python -m json.tool data/recipes.json`
@@ -550,10 +556,10 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 **Model:** DeepSeek · **Files:** `src/recipes.rs` · **Opus reads the diff**
 
 - [ ] `estimate(recipe, bet, rows)` returns likely and maximum cost, using current prices.
-- [ ] `run` gets the price of every step before its first call. If any price needs a person, it stops there with nothing called or saved.
+- [ ] `run` checks every GET body and gets the price of every step before its first call. If any price needs a person, it stops there with nothing called or saved.
 - [ ] Link each saved company to the bet. `for_each` `company` uses only this bet's linked companies.
 - [ ] `run` checks the budget before each call: money spent, plus the caps of pending and held lookups, plus this cap, must not exceed the approved total.
-- [ ] Save the lookup as `pending` and commit before calling. The key is the SHA-256 of campaign, endpoint, body and, for signals, the date.
+- [ ] Save the lookup as `pending` and commit before calling. The key is the SHA-256 of campaign, method, endpoint, body and, for signals, the date.
 - [ ] Save results and mark the lookup `done` in one transaction. Skip people and domains with a do-not-contact entry before spending on them.
 - [ ] Convert country codes from Treg to the English names used by the country rules; an unrecognised value is kept as given and stays blocked.
 - [ ] Rows that fail to map are counted and reported. They never stop the rest.

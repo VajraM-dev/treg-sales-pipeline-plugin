@@ -2,7 +2,7 @@
 //! have its own copy with its own behaviour, and adds one line per run to `log.jsonl` there.
 //!
 //! `fake.json`: `{"calls":[{"if":"text in the body","do":["timeout","success"],"output":{},"charged":4000}],
-//! "catalog":{}}`. The first rule whose `if` is in the body answers. `do` lists what each call in turn
+//! "catalog":{}}`. The first rule whose `if` is in the body or query answers. `do` lists what each call in turn
 //! does, and its last entry repeats.
 
 use std::io::{Read, Write};
@@ -25,10 +25,16 @@ fn main() {
     if calling {
         std::io::stdin().read_to_string(&mut stdin).unwrap();
     }
+    let query: Vec<&String> = args
+        .windows(2)
+        .filter(|pair| pair[0] == "--query")
+        .map(|pair| &pair[1])
+        .collect();
+    let input = format!("{stdin} {query:?}");
     let rule = config["calls"].as_array().and_then(|rules| {
         rules
             .iter()
-            .position(|r| calling && stdin.contains(r["if"].as_str().unwrap_or("")))
+            .position(|r| calling && input.contains(r["if"].as_str().unwrap_or("")))
     });
     let key = args
         .iter()
@@ -41,7 +47,7 @@ fn main() {
         .map(|l| serde_json::from_str::<Value>(l).unwrap())
         .filter(|l| calling && l["rule"] == json!(rule))
         .count();
-    let line = json!({"args": args, "key": key, "stdin": stdin, "rule": rule});
+    let line = json!({"args": args, "key": key, "stdin": stdin, "query": query, "rule": rule});
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)

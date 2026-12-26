@@ -14,7 +14,7 @@ use jiff::civil::Date;
 use rusqlite::Connection;
 use sales_pipeline::model::*;
 use sales_pipeline::recipes::{RunReport, run_from};
-use sales_pipeline::treg::{Price, Reply, Treg, TregCommand};
+use sales_pipeline::treg::{Method, Price, Reply, Treg, TregCommand};
 use sales_pipeline::{service, store::Store};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -97,12 +97,13 @@ struct Priced<'a>(&'a Fake);
 impl Treg for Priced<'_> {
     fn call(
         &self,
+        method: Method,
         endpoint: &str,
         body: &Value,
         cap: i64,
         key: &str,
     ) -> sales_pipeline::Result<Reply> {
-        self.0.treg.call(endpoint, body, cap, key)
+        self.0.treg.call(method, endpoint, body, cap, key)
     }
     fn price(&self, _: &str, _: u32, ceiling: i64) -> sales_pipeline::Result<Price> {
         Ok(Price {
@@ -251,7 +252,14 @@ struct Crash<'a> {
 }
 
 impl Treg for Crash<'_> {
-    fn call(&self, _: &str, _: &Value, _: i64, key: &str) -> sales_pipeline::Result<Reply> {
+    fn call(
+        &self,
+        _: Method,
+        _: &str,
+        _: &Value,
+        _: i64,
+        key: &str,
+    ) -> sales_pipeline::Result<Reply> {
         let other = Connection::open(&self.db).unwrap();
         let sql = "SELECT count(*) FROM lookups WHERE state='pending' AND idem_key=?1";
         self.pending
@@ -446,7 +454,13 @@ fn a_call_passes_its_cap_key_and_body() {
         json!({"full_name": "O'Neil \"$(whoami)\" & %PATH%", "domain": "kestrelfoods.example"});
     let call = || {
         fake.treg
-            .call("treg.people.email.find", &body, 250_000, "key-1")
+            .call(
+                Method::Post,
+                "treg.people.email.find",
+                &body,
+                250_000,
+                "key-1",
+            )
             .unwrap()
     };
     let reply = call();
@@ -481,13 +495,79 @@ fn a_call_passes_its_cap_key_and_body() {
 fn a_negative_charge_is_unknown_and_a_timeout_is_held() {
     let fake = Fake::doing(&["success", "timeout"], found(), -1);
     let call = || {
-        fake.treg
-            .call("treg.people.email.find", &json!({}), CAP, "key-1")
+        fake.treg.call(
+            Method::Post,
+            "treg.people.email.find",
+            &json!({}),
+            CAP,
+            "key-1",
+        )
     };
     assert_eq!(call().unwrap().charged_micro, None);
     let start = std::time::Instant::now();
     assert_eq!(call().unwrap_err().code, "lookup_held");
     assert!(start.elapsed() < Duration::from_secs(15));
+}
+
+#[test]
+fn a_get_step_sends_query_arguments_and_no_body() {
+    let Db { mut s, dir: _dir } = db();
+    let name = "Owen O'Neil & Sons = \"$(whoami)\" %PATH%";
+    let bet = people(&mut s, 1_000_000, &[name]);
+    let fake = Fake::doing(&["empty"], found(), 0);
+    let get = RECIPES.replace(
+        r#""endpoint":"treg.people.email.find","#,
+        r#""method":"GET","endpoint":"treg.people.email.find","#,
+    );
+    assert_ne!(get, RECIPES);
+    for recipes in [get.as_str(), RECIPES] {
+        run_from(recipes, &mut s, &Priced(&fake), "emails", bet, 5, today()).unwrap();
+    }
+    let calls = fake.calls();
+    assert_eq!(calls.len(), 2);
+    let args = calls[0]["args"].as_array().unwrap();
+    let at = args.iter().position(|a| a == "--method").unwrap();
+    assert_eq!(args[at + 1], "GET");
+    assert!(!args.contains(&json!("--data")));
+    assert_eq!(calls[0]["stdin"], "");
+    let mut query: Vec<&str> = calls[0]["query"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|q| q.as_str().unwrap())
+        .collect();
+    query.sort();
+    assert_eq!(
+        query,
+        ["domain=company0.example", &format!("full_name={name}")]
+    );
+    let capped = |a: &Value| a.as_str().unwrap().starts_with("X-Treg-Route-Max-Cost:");
+    assert!(args.iter().any(capped));
+
+    // The same question by POST is a different call, with its own key.
+    assert_eq!(calls[1]["query"], json!([]));
+    assert!(calls[0]["key"].is_string() && calls[1]["key"].is_string());
+    assert_ne!(calls[0]["key"], calls[1]["key"]);
+}
+
+#[test]
+fn a_get_step_with_a_list_or_object_is_refused_before_any_call() {
+    for value in [r#"["{person.name}"]"#, r#"{"is":"{person.name}"}"#] {
+        let Db { mut s, dir: _dir } = db();
+        let bet = people(&mut s, 1_000_000, &["Owen Achterberg"]);
+        let fake = Fake::doing(&["success"], found(), 4_000);
+        let recipes = RECIPES
+            .replace(
+                r#""full_name":"{person.name}""#,
+                &format!(r#""full_name":{value}"#),
+            )
+            .replace(r#""id":"find","#, r#""id":"find","method":"GET","#);
+        let error =
+            run_from(&recipes, &mut s, &Priced(&fake), "emails", bet, 5, today()).unwrap_err();
+        assert_eq!(error.code, "usage");
+        assert_eq!(fake.calls(), Vec::<Value>::new());
+        assert_eq!(lookups(&s), vec![]);
+    }
 }
 
 /// A catalog entry with the fields the real one has.
