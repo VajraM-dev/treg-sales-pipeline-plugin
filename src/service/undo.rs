@@ -14,6 +14,7 @@ fn locked_what(event: &Event) -> Option<&'static str> {
         EventKind::OptOut => Some("an opt-out"),
         EventKind::OptOutCorrected => Some("a corrected opt-out"),
         EventKind::Budget => Some("a budget approval"),
+        EventKind::Bet => Some("adding, starting or stopping a bet"),
         EventKind::Note if event.text.starts_with("Email bounced:") => Some("a bounced address"),
         EventKind::Note if event.text == "Deleted a contact." => Some("a deletion"),
         _ => None,

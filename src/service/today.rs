@@ -238,7 +238,7 @@ mod tests {
         let error = service::undo(&mut s, profile).unwrap_err();
         assert_eq!(
             error.message,
-            "The last change was a budget approval, and it cannot be undone."
+            "The last change was adding, starting or stopping a bet, and it cannot be undone."
         );
         let lead_row = crate::store::leads::lead(s.read(), lead).unwrap().unwrap();
         assert_eq!(lead_row.status, Status::Closed);
