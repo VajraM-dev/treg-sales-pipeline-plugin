@@ -1,0 +1,25 @@
+{
+  "result": {
+    "output": {
+      "people": [
+        {
+          "full_name": "Priya Ellwood",
+          "title": "Head of Operations",
+          "linkedin_url": "https://profiles.example/priya-ellwood",
+          "city": "Cork",
+          "country": "Ireland"
+        }
+      ],
+      "count": 1,
+      "next_cursor": null
+    },
+    "_treg": {
+      "served_by": "fixture"
+    }
+  },
+  "_treg": {
+    "http_status": 200,
+    "call_id": "call-fixture",
+    "charged_micro": 1000
+  }
+}

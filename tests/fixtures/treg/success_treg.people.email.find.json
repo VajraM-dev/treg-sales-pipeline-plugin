@@ -1,0 +1,19 @@
+{
+  "result": {
+    "output": {
+      "email": "priya.ellwood@marlow-orchard.example",
+      "confidence": 0.9,
+      "first_name": "Priya",
+      "last_name": "Ellwood",
+      "verified": false
+    },
+    "_treg": {
+      "served_by": "fixture"
+    }
+  },
+  "_treg": {
+    "http_status": 200,
+    "call_id": "call-fixture",
+    "charged_micro": 1000
+  }
+}

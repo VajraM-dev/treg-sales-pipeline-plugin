@@ -1,0 +1,11 @@
+{
+  "result": {
+    "_treg": {
+      "outcome": "pending"
+    }
+  },
+  "_treg": {
+    "http_status": 202,
+    "call_id": "call-fixture"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "result": {
+    "rows": [
+      {
+        "ad_url": "https://ads.example/library/1000001",
+        "body": "Same day orchard deliveries across the county.",
+        "start_date": "2026-12-03T07:00:00Z",
+        "page_name": "Marlow Orchard Supplies"
+      }
+    ]
+  },
+  "_treg": {
+    "http_status": 200,
+    "call_id": "call-fixture",
+    "charged_micro": 1650
+  }
+}
