@@ -522,6 +522,17 @@ fn render_string(
                 .collect(),
         ));
     }
+    if text == "{bet.titles}" {
+        let titles: Vec<Value> = campaign
+            .buyer
+            .split(',')
+            .flat_map(|part| part.split(" or "))
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .map(Value::from)
+            .collect();
+        return (method == Method::Post && !titles.is_empty()).then_some(Value::Array(titles));
+    }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find('{') {
@@ -879,6 +890,7 @@ struct SaveOutcome {
     unmapped: u32,
 }
 
+#[derive(Debug)]
 enum RowOutcome {
     Saved,
     Skipped,
@@ -920,10 +932,12 @@ fn scalar_text(value: &Value) -> Option<String> {
     }
 }
 
+/// A map entry can list several places, separated by `|`, because providers name fields differently.
 fn required_str(row: &Value, map: &BTreeMap<String, String>, name: &str) -> Option<String> {
-    map.get(name)
-        .and_then(|pointer| row.pointer(pointer))
-        .and_then(scalar_text)
+    map.get(name)?
+        .split('|')
+        .filter_map(|pointer| row.pointer(pointer).and_then(scalar_text))
+        .find(|text| !text.trim().is_empty())
 }
 
 fn optional_str(row: &Value, map: &BTreeMap<String, String>, name: &str) -> Option<String> {
@@ -941,65 +955,99 @@ fn parse_date(text: &str) -> Option<Date> {
     head.parse::<Date>().ok()
 }
 
+const COUNTRIES: &[(&[&str], &str)] = &[
+    (&["IE", "IRL"], "Ireland"),
+    (&["GB", "UK", "GBR"], "United Kingdom"),
+    (&["US", "USA"], "United States"),
+    (&["FR", "FRA"], "France"),
+    (&["DE", "DEU"], "Germany"),
+    (&["ES", "ESP"], "Spain"),
+    (&["IT", "ITA"], "Italy"),
+    (&["NL", "NLD"], "Netherlands"),
+    (&["BE", "BEL"], "Belgium"),
+    (&["LU", "LUX"], "Luxembourg"),
+    (&["AT", "AUT"], "Austria"),
+    (&["CH", "CHE"], "Switzerland"),
+    (&["PT", "PRT"], "Portugal"),
+    (&["SE", "SWE"], "Sweden"),
+    (&["FI", "FIN"], "Finland"),
+    (&["DK", "DNK"], "Denmark"),
+    (&["NO", "NOR"], "Norway"),
+    (&["IS", "ISL"], "Iceland"),
+    (&["PL", "POL"], "Poland"),
+    (&["CZ", "CZE"], "Czechia"),
+    (&["SK", "SVK"], "Slovakia"),
+    (&["HU", "HUN"], "Hungary"),
+    (&["RO", "ROU"], "Romania"),
+    (&["BG", "BGR"], "Bulgaria"),
+    (&["GR", "GRC"], "Greece"),
+    (&["HR", "HRV"], "Croatia"),
+    (&["SI", "SVN"], "Slovenia"),
+    (&["EE", "EST"], "Estonia"),
+    (&["LV", "LVA"], "Latvia"),
+    (&["LT", "LTU"], "Lithuania"),
+    (&["MT", "MLT"], "Malta"),
+    (&["CY", "CYP"], "Cyprus"),
+    (&["IN", "IND"], "India"),
+    (&["AU", "AUS"], "Australia"),
+    (&["NZ", "NZL"], "New Zealand"),
+    (&["CA", "CAN"], "Canada"),
+    (&["MX", "MEX"], "Mexico"),
+    (&["BR", "BRA"], "Brazil"),
+    (&["AR", "ARG"], "Argentina"),
+    (&["ZA", "ZAF"], "South Africa"),
+    (&["SG", "SGP"], "Singapore"),
+    (&["JP", "JPN"], "Japan"),
+    (&["CN", "CHN"], "China"),
+    (&["HK", "HKG"], "Hong Kong"),
+    (&["KR", "KOR"], "South Korea"),
+    (&["TW", "TWN"], "Taiwan"),
+    (&["AE", "ARE"], "United Arab Emirates"),
+    (&["IL", "ISR"], "Israel"),
+    (&["TR", "TUR"], "Turkey"),
+    (&["SA", "SAU"], "Saudi Arabia"),
+];
+
+fn known_country(value: &str) -> Option<&'static str> {
+    let value = value.trim();
+    COUNTRIES
+        .iter()
+        .find(|(codes, name)| {
+            name.eq_ignore_ascii_case(value)
+                || codes.iter().any(|code| code.eq_ignore_ascii_case(value))
+        })
+        .map(|(_, name)| *name)
+}
+
 fn country_name(value: &str) -> String {
-    if value.trim().is_empty() {
-        return String::new();
+    known_country(value).map_or_else(|| value.trim().to_string(), str::to_string)
+}
+
+/// The city and country in a line such as "Dublin, County Dublin, Ireland, Europe". Only a country that
+/// is written out counts, so nothing is guessed.
+fn place(location: &str) -> (String, String) {
+    const CONTINENTS: [&str; 7] = [
+        "Africa",
+        "Antarctica",
+        "Asia",
+        "Europe",
+        "North America",
+        "Oceania",
+        "South America",
+    ];
+    let mut parts: Vec<&str> = location.split(',').map(str::trim).collect();
+    if parts.last().is_some_and(|last| CONTINENTS.contains(last)) {
+        parts.pop();
     }
-    let code = value.trim().to_ascii_uppercase();
-    let name = match code.as_str() {
-        "IE" | "IRL" => "Ireland",
-        "GB" | "UK" | "GBR" => "United Kingdom",
-        "US" | "USA" => "United States",
-        "FR" | "FRA" => "France",
-        "DE" | "DEU" => "Germany",
-        "ES" | "ESP" => "Spain",
-        "IT" | "ITA" => "Italy",
-        "NL" | "NLD" => "Netherlands",
-        "BE" | "BEL" => "Belgium",
-        "LU" | "LUX" => "Luxembourg",
-        "AT" | "AUT" => "Austria",
-        "CH" | "CHE" => "Switzerland",
-        "PT" | "PRT" => "Portugal",
-        "SE" | "SWE" => "Sweden",
-        "FI" | "FIN" => "Finland",
-        "DK" | "DNK" => "Denmark",
-        "NO" | "NOR" => "Norway",
-        "IS" | "ISL" => "Iceland",
-        "PL" | "POL" => "Poland",
-        "CZ" | "CZE" => "Czechia",
-        "SK" | "SVK" => "Slovakia",
-        "HU" | "HUN" => "Hungary",
-        "RO" | "ROU" => "Romania",
-        "BG" | "BGR" => "Bulgaria",
-        "GR" | "GRC" => "Greece",
-        "HR" | "HRV" => "Croatia",
-        "SI" | "SVN" => "Slovenia",
-        "EE" | "EST" => "Estonia",
-        "LV" | "LVA" => "Latvia",
-        "LT" | "LTU" => "Lithuania",
-        "MT" | "MLT" => "Malta",
-        "CY" | "CYP" => "Cyprus",
-        "IN" | "IND" => "India",
-        "AU" | "AUS" => "Australia",
-        "NZ" | "NZL" => "New Zealand",
-        "CA" | "CAN" => "Canada",
-        "MX" | "MEX" => "Mexico",
-        "BR" | "BRA" => "Brazil",
-        "AR" | "ARG" => "Argentina",
-        "ZA" | "ZAF" => "South Africa",
-        "SG" | "SGP" => "Singapore",
-        "JP" | "JPN" => "Japan",
-        "CN" | "CHN" => "China",
-        "HK" | "HKG" => "Hong Kong",
-        "KR" | "KOR" => "South Korea",
-        "TW" | "TWN" => "Taiwan",
-        "AE" | "ARE" => "United Arab Emirates",
-        "IL" | "ISR" => "Israel",
-        "TR" | "TUR" => "Turkey",
-        "SA" | "SAU" => "Saudi Arabia",
-        _ => return value.to_string(),
-    };
-    name.to_string()
+    let country = parts
+        .last()
+        .filter(|last| last.len() > 3)
+        .and_then(|last| known_country(last));
+    match country {
+        Some(country) if parts.len() > 1 => (parts[0].to_string(), country.to_string()),
+        Some(country) => (String::new(), country.to_string()),
+        None => (String::new(), String::new()),
+    }
 }
 
 fn save_result(
@@ -1248,6 +1296,13 @@ fn save_company(
     let country = optional_str(row, &step.map, "country")
         .map(|value| country_name(&value))
         .unwrap_or_default();
+    let wanted = |bet: &String| country_name(bet).eq_ignore_ascii_case(&country);
+    if !country.is_empty()
+        && !campaign.countries.is_empty()
+        && !campaign.countries.iter().any(wanted)
+    {
+        return Ok(RowOutcome::Skipped);
+    }
     let known = contacts::match_company(tx, campaign.profile_id, &name, domain.as_deref())?;
     let company_id = match known {
         Some(company) => company.id,
@@ -1328,11 +1383,19 @@ fn save_person(
     let Some(name) = required_str(row, &step.map, "name") else {
         return Ok(false);
     };
+    // A provider can answer with people from other companies.
+    let employer = optional_str(row, &step.map, "company_domain")
+        .and_then(|domain| normalize_domain(&domain).ok());
+    let target_domain = target.company().and_then(|company| company.domain.as_ref());
+    if employer.is_some() && target_domain.is_some() && employer.as_ref() != target_domain {
+        return Ok(false);
+    }
     let role = optional_str(row, &step.map, "role").unwrap_or_default();
-    let city = optional_str(row, &step.map, "city").unwrap_or_default();
-    let country = optional_str(row, &step.map, "country")
-        .map(|value| country_name(&value))
-        .unwrap_or_default();
+    let (place_city, place_country) =
+        place(&optional_str(row, &step.map, "location").unwrap_or_default());
+    let city = optional_str(row, &step.map, "city").unwrap_or(place_city);
+    let country =
+        optional_str(row, &step.map, "country").map_or(place_country, |value| country_name(&value));
     let source_url = optional_str(row, &step.map, "url").unwrap_or_default();
     let source_label = source_label_for(&source_url);
     let company = target.company();
@@ -2188,6 +2251,110 @@ mod tests {
             let after = lookups::lookups(s.read(), bet).unwrap().remove(0);
             assert_eq!(after.state, LookupState::Done, "{prior:?}");
             assert_eq!(after.charged_micro, Some(CAP), "{prior:?}");
+        }
+    }
+
+    #[test]
+    fn companies_are_read_from_each_provider_format_and_only_in_the_bets_countries() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(&dir.path().join("pipeline.db")).unwrap();
+        let profile = crate::service::create_profile(
+            &mut s,
+            crate::model::NewProfile {
+                name: "A".into(),
+                kind: crate::model::ProfileKind::Agency,
+                sender_name: String::new(),
+                signature: String::new(),
+                postal_address: String::new(),
+                weekly_target: None,
+                calendar_url: None,
+            },
+        )
+        .unwrap();
+        let bet = crate::service::create_bet(
+            &mut s,
+            profile.id,
+            crate::model::NewBet {
+                title: "Tours".into(),
+                segment: "tour operator".into(),
+                problem: String::new(),
+                buyer: String::new(),
+                offer: String::new(),
+                proof: String::new(),
+                countries: vec!["Ireland".into()],
+                evidence: String::new(),
+            },
+        )
+        .unwrap();
+        let campaign = crate::store::profiles::campaign(s.read(), bet.campaign_id)
+            .unwrap()
+            .unwrap();
+        let file = parse_recipes(include_str!("../data/recipes.json")).unwrap();
+        let step = &find_recipe(&file, "find_companies").unwrap().steps[0];
+        let rows = serde_json::json!([
+            {"summary": {"name": "Kestrel Tours", "industry": "travel", "staff": {"total": 12}},
+             "link": {"domain": "kestrel.example"},
+             "location": {"headquarter": {"city": "Cork", "country": "Ireland"}}},
+            {"company_data": {"company_name": "Alder Tours", "company_domain": "alder.example",
+             "company_primary_address": {"city": "Dublin", "country": "IE"}}},
+            {"company_name": "Larkspur Trips", "company_domain": "larkspur.example"},
+            {"name": "Bluefen Travel", "domain": "bluefen.example", "country": "FR"}
+        ]);
+        let outcomes: Vec<String> = s
+            .write(|tx| {
+                rows.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| Ok(format!("{:?}", save_company(tx, step, &campaign, row)?)))
+                    .collect()
+            })
+            .unwrap();
+        assert_eq!(outcomes, ["Saved", "Saved", "Saved", "Skipped"]);
+        let saved = contacts::companies(s.read(), profile.id).unwrap();
+        let mut saved: Vec<_> = saved
+            .iter()
+            .map(|c| {
+                (
+                    c.domain.as_deref().unwrap(),
+                    c.city.as_str(),
+                    c.country.as_str(),
+                )
+            })
+            .collect();
+        saved.sort();
+        assert_eq!(
+            saved,
+            [
+                ("alder.example", "Dublin", "Ireland"),
+                ("kestrel.example", "Cork", "Ireland"),
+                ("larkspur.example", "", "")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_place_gives_a_country_only_when_it_is_written_out() {
+        for (line, city, country) in [
+            (
+                "Dublin, County Dublin, Ireland, Europe",
+                "Dublin",
+                "Ireland",
+            ),
+            ("Ireland, Europe", "", "Ireland"),
+            (
+                "London, England, United Kingdom",
+                "London",
+                "United Kingdom",
+            ),
+            ("Greater Adelaide Area", "", ""),
+            ("Gary, IN", "", ""),
+            ("", "", ""),
+        ] {
+            assert_eq!(
+                place(line),
+                (city.to_string(), country.to_string()),
+                "{line}"
+            );
         }
     }
 }

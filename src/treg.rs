@@ -110,10 +110,13 @@ impl Treg for TregCommand {
                 "treg did not answer in time. The lookup is on hold and can be retried with the same key.",
             )),
             Finished::Done(out) => {
-                if !out.success {
-                    return Err(failed("treg could not complete the lookup."));
+                // For an HTTP error such as 404, treg exits with 1 but still prints the answer and charge.
+                let reply = parse_reply(&out.stdout);
+                if out.success || reply.as_ref().is_ok_and(|reply| reply.http_status >= 400) {
+                    reply
+                } else {
+                    Err(failed("treg could not complete the lookup."))
                 }
-                parse_reply(&out.stdout)
             }
         }
     }
@@ -237,6 +240,21 @@ fn call_args(
     args.push(format!("X-Treg-Route-Max-Cost: {}", format_usd(cap_micro)));
     args.push("-H".to_string());
     args.push(format!("Idempotency-Key: {idem_key}"));
+    // Without strict filters a provider may ignore the country or the company.
+    // hunter ignores the country even then.
+    let routing: &[&str] = match endpoint {
+        "treg.companies.search" => &[
+            "X-Treg-Route-Strict-Filters: 1",
+            "X-Treg-Route-Prefer: leadocean,aiark",
+            "X-Treg-Route-Exclude: hunter",
+        ],
+        "treg.people.search" => &["X-Treg-Route-Strict-Filters: 1"],
+        _ => &[],
+    };
+    for header in routing {
+        args.push("-H".to_string());
+        args.push(header.to_string());
+    }
     Ok(args)
 }
 

@@ -97,6 +97,16 @@ fn main() {
             return;
         }
         "crash" => std::process::exit(101),
+        // The real command prints the answer and exits with 1 for an HTTP error.
+        "not_found" => {
+            meta["http_status"] = json!(404);
+            meta["charged_micro"] = json!(0);
+            println!(
+                "{}",
+                json!({"_treg": meta, "result": {"detail": "Not found."}})
+            );
+            std::process::exit(1);
+        }
         other => panic!("fake treg cannot do {other}"),
     }
     println!(

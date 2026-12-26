@@ -467,6 +467,20 @@ fn a_broken_answer_may_have_been_charged() {
 }
 
 #[test]
+fn a_not_found_answer_is_not_held_although_treg_exits_with_an_error() {
+    let Db { mut s, dir: _dir } = db();
+    let bet = people(&mut s, CAP, &["Owen Achterberg"]);
+    let fake = Fake::doing(&["not_found"], found(), 0);
+    let report = run(&mut s, &Priced(&fake), "emails", bet).unwrap();
+    assert_eq!((report.saved, report.held, report.charged_micro), (0, 0, 0));
+    let saved = lookups(&s);
+    assert_eq!(
+        (saved[0].state, saved[0].charged),
+        (LookupState::Failed, Some(0))
+    );
+}
+
+#[test]
 fn an_empty_answer_is_recorded_and_not_asked_again() {
     let Db { mut s, dir: _dir } = db();
     let bet = people(&mut s, 1_000_000, &["Owen Achterberg"]);

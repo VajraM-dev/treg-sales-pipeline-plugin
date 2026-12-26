@@ -1,13 +1,19 @@
 {"recipes":[
   {"id":"find_companies","title":"Find companies","steps":[
-    {"id":"companies","endpoint":"treg.companies.search","for_each":"bet","max_calls":1,"rows":10,"max_usd":"0.05","body":{"q":"{bet.segment}","country":"{bet.countries}","limit":10},"save":"company","list":"/output/companies","map":{"name":"/name","domain":"/domain","industry":"/industry","size":"/size","city":"/city","country":"/country"}}]},
+    {"id":"companies","endpoint":"treg.companies.search","for_each":"bet","max_calls":1,"rows":10,"max_usd":"0.05","body":{"keywords":"{bet.segment}","country":"{bet.countries}","limit":10},"save":"company","list":"/output/companies","map":{
+      "name":"/name|/company_name|/organization|/summary/name|/company_data/company_name|/basic_info/name|/about/name|/company/name",
+      "domain":"/domain|/company_domain|/primary_domain|/link/domain|/company_data/company_domain|/basic_info/primary_domain|/domain/domain|/company/domain|/website|/company_website",
+      "industry":"/industry|/company_industry|/summary/industry|/company_data/company_industries/0/name3|/basic_info/industry|/about/industry",
+      "size":"/size|/employees|/employee_count|/employee_range|/summary/staff/total|/company_data/company_employees/number_of_employees_code",
+      "city":"/city|/company_city|/location/headquarter/city|/company_data/company_primary_address/city|/headquarters/city|/location/city",
+      "country":"/country|/company_country|/country_code|/location/headquarter/country|/company_data/company_primary_address/country|/headquarters/country|/location/country"}}]},
   {"id":"find_reasons","title":"Find reasons to get in touch","steps":[
     {"id":"ads","endpoint":"crawl4ai.meta-ads.library.advertiser","for_each":"company","max_calls":1,"rows":5,"max_usd":"0.002","body":{"page":"{company.domain}","limit":5},"save":"signal","label":"Advert","list":"/rows","map":{"fact":"/body","url":"/ad_url","dated_on":"/start_date"}},
     {"id":"reviews","endpoint":"crawl4ai.trustpilot.business.reviews","for_each":"company","max_calls":1,"rows":5,"max_usd":"0.002","body":{"domain":"{company.domain}","limit":5},"save":"signal","label":"Review","list":"/rows","map":{"fact":"/title","url":"/url","dated_on":"/date"}},
     {"id":"jobs","endpoint":"hirebase.jobs.search","for_each":"company","max_calls":1,"rows":5,"max_usd":"0.01","body":{"company_domain":"{company.domain}","limit":5},"save":"signal","label":"Hiring","list":"/jobs","map":{"fact":"/job_title","url":"/application_link","dated_on":"/date_posted"}},
     {"id":"news","method":"GET","endpoint":"akta.companies.news","for_each":"company","max_calls":1,"rows":5,"max_usd":"0.01","body":{"company":"{company.domain}","limit":5},"save":"signal","label":"News","list":"/data","map":{"fact":"/title","url":"/url","dated_on":"/published_date"}}]},
   {"id":"find_people","title":"Find people","steps":[
-    {"id":"people","endpoint":"treg.people.search","for_each":"company","max_calls":1,"rows":5,"max_usd":"0.05","body":{"company_domain":"{company.domain}","title":"{bet.buyer}","limit":5},"save":"person","list":"/output/people","map":{"name":"/full_name","role":"/title","city":"/city","country":"/country","url":"/linkedin_url"}}]},
+    {"id":"people","endpoint":"treg.people.search","for_each":"company","max_calls":1,"rows":5,"max_usd":"0.05","body":{"company_domain":"{company.domain}","title":"{bet.titles}","limit":5},"save":"person","list":"/output/people","map":{"name":"/name|/full_name","role":"/title","city":"/city","country":"/country","location":"/location","company_domain":"/company_domain","url":"/profile_url|/linkedin_url"}}]},
   {"id":"find_emails","title":"Find email addresses","steps":[
     {"id":"find","endpoint":"treg.people.email.find","for_each":"person","max_calls":1,"rows":1,"max_usd":"0.05","body":{"full_name":"{person.name}","domain":"{company.domain}"},"save":"email","map":{"email":"/output/email"}},
     {"id":"verify","endpoint":"treg.people.email.verify","for_each":"person","max_calls":1,"rows":1,"max_usd":"0.01","body":{"email":"{person.email}"},"save":"email_check","map":{"result":"/output/status"}}]}

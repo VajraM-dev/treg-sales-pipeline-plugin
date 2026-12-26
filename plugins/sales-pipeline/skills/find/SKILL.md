@@ -18,6 +18,12 @@ Start with `pipeline status --json`. Before a command you have not used, read it
 
 A bet is one idea: a kind of company, its problem, the person who owns that problem, the offer and the
 countries in order of priority. Proof is optional. Ask the user, then use `pipeline bet --help`.
+The program searches with two of these fields, so keep them short:
+
+- Segment: what the companies do, in one to three words, such as `tour operator`. No sizes or places.
+- Buyer: job titles separated by commas, such as `Head of operations, Managing director, Owner`. In small
+  companies the owner is often the right person.
+
 You may propose a bet with its evidence and budget. It does nothing until the user starts it.
 
 ## Budgets and research
@@ -30,12 +36,15 @@ You may propose a bet with its evidence and budget. It does nothing until the us
 4. Run the recipe. Stop on an unknown cost, a held lookup you cannot resolve, or a spent budget.
    Never repeat a paid lookup by hand.
 
+`treg balance` shows the credit left. Paid lookups stop when it runs out.
+
 Free sources go first. What `treg` does not cover, find by web search and save with its source link
 (`pipeline contact --help`). No link, no fact. A signal also needs its date.
 
 ## Fit
 
 Each lead gets `yes`, `maybe` or `no`, always with a reason (`pipeline lead --help`).
+Check that the person's role and country suit the bet: a large company also returns people in other countries.
 There is no score. No recent signal is not a reason for `no`.
 A lead with no known country stays blocked. Set a country only when a source states it.
 

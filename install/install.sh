@@ -139,6 +139,7 @@ main() {
       printf '\n' >> "$profile"
     fi
     printf '# Added by the Sales Pipeline installer\n' >> "$profile"
+    # shellcheck disable=SC2016 # The profile must hold the variables, not their values.
     printf 'export PATH="$HOME/.local/bin:$PATH"\n' >> "$profile"
     printf 'Added %s to PATH in %s. Open a new terminal to use it.\n' "$dest" "$profile"
   fi

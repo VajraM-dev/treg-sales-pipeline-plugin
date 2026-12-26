@@ -299,6 +299,7 @@ pub fn menu::pause() -> Result<()>;                                         // k
 - A reply sets Replied. "Not now" and "out of office" with a date set Snoozed. "Not interested" closes. "Opt-out" calls `opt_out`.
 - **Today order:** Replied; Waiting and due; then Ready. Ready is sorted by reason to talk now, fit yes before maybe, then newest signal, and is limited to `weekly_target / 5` rounded up.
 - Undo looks at the newest thing a person did in this profile, restores the lead and message, and names what and who: "Closed as won: Mara Lindqvist". When that newest thing is an opt-out, a correction, a bounce, a deletion, a budget approval or adding or changing a bet, it changes nothing and returns `usage`: "The last change was <what>, and it cannot be undone." It never passes over it to an older change. It never reopens a lead that an opt-out closed, also one from another profile. Bringing an active lead back moves a colleague who became Ready in the meantime to Not ready. With nothing left it says "There is nothing to undo."
+- Real Treg answers, checked live on 2026-12-26: company rows keep each provider's own field names, so a recipe map can list several places separated by `|`. Company and people searches send strict filters, because some providers ignore the country or the company. A person listed at another domain is not saved, and a company in another country is skipped. For an HTTP error `treg` exits with 1 but prints the answer and charge; the program uses both.
 - Undo ignores changes the program makes by itself, such as `sweep`, and new contacts found by research. When a person's action also changes the status, one event restores both.
 - Undone events count nowhere: not in weeks, bets, "said", history, or the newest reply and sent event.
 - An opt-out blocks the person's addresses, their company's domain, and the domain of each of their addresses, but never a shared domain. It closes every active lead of that person, and of everyone at a blocked domain, in every profile, as "Opted out". From free mail, it closes only the leads of people with that address. Not ready leads stay, but cannot become active.
@@ -738,7 +739,7 @@ The old layout is `<home>/registry.db` and `<home>/<profile>/<campaign>/{config.
 **Model:** Opus with the user. **Each step needs the user's approval.**
 
 - [x] Import a copy of the user's 1.x data: skipped, because the user does not need the old data.
-- [ ] Run one small live recipe with a budget the user sets. Compare estimated and actual cost, and check data quality with them.
+- [x] Run one small live recipe with a budget the user allowed. All four recipes ran within $0.30.
 - [ ] Push the branch and confirm CI passes on Windows, macOS and Linux.
 - [ ] Before the first tag, the user turns on immutable releases and a rule that protects `v*` tags on GitHub. Then pin the checksums of the release in the `setup` skill.
 - [ ] In the live recipe, check what Treg reports as the charge when a stored answer is returned, and for 409.
