@@ -43,6 +43,7 @@ fn every_help_page_has_an_example() {
         &["bet", "list", "--help"],
         &["bet", "show", "--help"],
         &["bet", "create", "--help"],
+        &["bet", "update", "--help"],
         &["bet", "start", "--help"],
         &["bet", "stop", "--help"],
         &["bet", "state", "--help"],
@@ -166,6 +167,51 @@ fn profile_update_keeps_the_fields_without_an_option() {
         value["data"]["calendar_url"],
         "https://sample.example/calendar"
     );
+}
+
+#[test]
+fn bet_update_keeps_what_is_not_given() {
+    let home = tempdir().unwrap();
+    create_profile(home.path());
+    let json = |args: &[&str]| -> Value {
+        let output = run(home.path(), args);
+        assert_eq!(code(&output), 0, "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let created = json(&[
+        "--json",
+        "bet",
+        "create",
+        "--title",
+        "Orders",
+        "--buyer",
+        "Head of operations",
+        "--country",
+        "Ireland",
+    ]);
+    let id = created["data"]["campaign_id"].to_string();
+    json(&[
+        "--json",
+        "bet",
+        "update",
+        &id,
+        "--offer",
+        "A tool that reads orders",
+    ]);
+    let file = home.path().join("bet.json");
+    std::fs::write(&file, r#"{"title":"Returns"}"#).unwrap();
+    let bet = &json(&[
+        "--json",
+        "bet",
+        "update",
+        &id,
+        "--file",
+        file.to_str().unwrap(),
+    ])["data"];
+    assert_eq!(bet["title"], "Returns");
+    assert_eq!(bet["buyer"], "Head of operations");
+    assert_eq!(bet["offer"], "A tool that reads orders");
+    assert_eq!(bet["countries"], serde_json::json!(["Ireland"]));
 }
 
 #[test]

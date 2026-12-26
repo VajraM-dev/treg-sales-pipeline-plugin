@@ -108,11 +108,6 @@ pub fn update_request(tx: &Transaction, request: &Request) -> Result<()> {
     Ok(())
 }
 
-pub fn delete_request(tx: &Transaction, id: i64) -> Result<()> {
-    tx.execute("DELETE FROM requests WHERE id = ?1", [id])?;
-    Ok(())
-}
-
 pub fn heartbeat(conn: &Connection) -> Result<Option<jiff::Timestamp>> {
     match get_meta(conn, HEARTBEAT)? {
         Some(text) => text.parse().map(Some).map_err(|_| {

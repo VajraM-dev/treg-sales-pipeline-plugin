@@ -66,7 +66,7 @@ No two tasks in a wave edit the same file. Task 2 creates every module file and 
 | `install/{install.sh,install.ps1}` | Installers | 10 |
 | `data/country_rules.json` | Cold email rules, a plain list. Task 2 adds it empty | 11 |
 | `data/recipes.json`, `tests/fixtures/treg/*.json` | Lookup definitions and sample answers | 12 |
-| `src/service/{leads,today,contacts,bets,profiles,undo,requests}.rs` | Every operation | 13 |
+| `src/service/{leads,today,contacts,bets,profiles,undo,requests,blocked}.rs` | Every operation. `blocked` reads the do-not-contact list once for any number of people | 13 |
 | `src/recipes.rs` | Estimates and runs recipes | 14 |
 | `src/import.rs` | 1.x import | 15 |
 | `src/export.rs` | Excel export | 16 |
@@ -83,6 +83,7 @@ No two tasks in a wave edit the same file. Task 2 creates every module file and 
 - Every write runs in one `BEGIN IMMEDIATE` transaction and increases `meta.revision`.
 - SQLite opens with WAL, `foreign_keys=ON` and a 5 second busy timeout.
 - User-facing text is plain English. It contains no internal field names.
+- Pages that show many people read each table once, not once per person. With 5,000 contacts and 20,000 events, the board, contacts, state and today each take under 0.3 seconds in a release build: `cargo test --release --test speed -- --ignored --nocapture`.
 - No `unwrap` or `expect` outside tests, except on constants.
 - Countries are stored and compared as English names, such as "Ireland".
 - Required lines come from `rules::footer`, whatever the rule's result, so consent never removes them. `LeadView.checks` holds the rule's conditions, then its note when it is not empty. Checks are shown and never copied.
@@ -156,6 +157,13 @@ CREATE TABLE requests(id INTEGER PRIMARY KEY, profile_id INTEGER NOT NULL REFERE
   text TEXT NOT NULL DEFAULT '' CHECK(length(text) <= 300),
   state TEXT NOT NULL CHECK(state IN ('waiting','working','done','failed')), result TEXT,
   created_at TEXT NOT NULL, claimed_at TEXT, finished_at TEXT) STRICT;
+CREATE INDEX people_company ON people(company_id);
+CREATE INDEX routes_email ON routes(lower(value)) WHERE kind = 'email';
+CREATE INDEX leads_person ON leads(person_id);
+CREATE INDEX messages_lead ON messages(lead_id);
+CREATE INDEX events_person ON events(person_id);
+CREATE INDEX events_lead ON events(lead_id);
+CREATE INDEX events_kind ON events(kind, at);
 ```
 
 `PRAGMA user_version` is 1. Stage 2 adds places in migration 2.
@@ -180,7 +188,7 @@ pub enum Detail { None, Reply { kind: ReplyKind, text: String, until: Option<Dat
   Snooze { until: Option<Date> }, Won { minor: i64, currency: String }, Lost { reason: String }, NoResponse }
 
 // rules
-pub enum Missing { Fit, Route, VerifiedEmail, CountryConsent(String), CountryUnknown(String), Message }
+pub enum Missing { Fit, Route, VerifiedEmail, CountryConsent(String), CountryUnknown(String), Source, Message }
 pub fn missing(lead: &Lead, person: &Person, routes: &[Route], has_draft: bool, rules: &CountryRules) -> Option<Missing>;
 pub fn change(lead: &Lead, to: Status, detail: &Detail, missing: Option<&Missing>, today: Date) -> Result<Lead>;
 // Detail in JSON has a "type": {"type":"reply","kind":"question","text":"..."}, {"type":"none"}
@@ -191,9 +199,11 @@ pub fn add_working_days(from: Date, n: u32) -> Date;
 pub fn has_reason_now(signals: &[Signal], today: Date) -> bool;             // 0 to 90 days old
 pub fn normalize_domain(input: &str) -> Result<String>;                     // registrable domain, lowercase
 pub fn is_shared_domain(domain: &str) -> bool;                              // free mail and shared platforms
+pub fn email_domain(email: &str) -> Option<String>;                         // None for a shared domain
+pub fn url_host(url: &str) -> String;                                       // lowercase, empty when there is none
 pub fn parse_usd(input: &str) -> Result<i64>;                               // "3.50" gives 3_500_000
 pub enum Permission { Allowed { lines: Vec<String> }, ConsentNeeded, Unknown }
-impl CountryRules { pub fn shipped() -> CountryRules; pub fn email(&self, country: &str, named: bool) -> Permission;
+impl CountryRules { pub fn shipped() -> &'static CountryRules; pub fn email(&self, country: &str, named: bool) -> Permission;
   pub fn rule(&self, country: &str, named: bool) -> Option<&CountryRule>; }
 pub fn footer(rule: Option<&CountryRule>, sender_name: &str, postal_address: &str, source: &str) -> Vec<String>; // filled lines; None uses default lines
 pub fn needs_postal_address(rule: Option<&CountryRule>) -> bool;
@@ -207,7 +217,8 @@ impl Store {
 }
 pub fn home() -> Result<PathBuf>;                                          // PIPELINE_HOME or the standard folder
 pub fn suppression::add(tx: &Transaction, value: &str, kind: &str) -> Result<()>;
-pub fn suppression::hit(conn: &Connection, values: &[&str]) -> Result<bool>; // tries every salt
+pub fn suppression::kind(conn: &Connection, values: &[&str]) -> Result<Option<SuppressionKind>>; // tries every salt; an opt-out goes before a bounce
+pub fn suppression::hit(conn: &Connection, values: &[&str]) -> Result<bool>; // either kind
 
 // treg
 pub struct Reply { pub result: serde_json::Value, pub charged_micro: Option<i64>, pub call_id: String, pub http_status: u16 }
@@ -232,7 +243,7 @@ pub fn contact(s, person_id) -> Result<ContactView>;                          //
 pub fn add_contact(s, profile, NewContact) -> Result<ContactView>;            // merges by email, then name and company
 pub fn use_in_bet(s, person_id, campaign_id, today) -> Result<LeadView>;
 pub fn opt_out(s, person_id, today) -> Result<()>;
-pub fn mark_bounced(s, person_id, email, today) -> Result<()>;               // that address only; not undoable
+pub fn mark_bounced(s, person_id, email, today) -> Result<()>;               // that address only, in every profile; not undoable
 pub fn correct_opt_out(s, person_id, reason, via) -> Result<()>;             // via: "terminal" or the person's own words, saved
 pub fn delete_person(s, person_id) -> Result<()>;
 pub fn bets(s, profile) -> Result<BetsView>;
@@ -242,6 +253,7 @@ pub fn create_profile(s, NewProfile) -> Result<ProfileView>;
 pub fn update_profile(s, id, NewProfile) -> Result<ProfileView>;              // replaces the details; kind cannot change
 pub fn switch_profile(s, id) -> Result<ProfileView>;
 pub fn create_bet(s, profile, NewBet) -> Result<BetView>;                     // state suggested
+pub fn update_bet(s, campaign_id, NewBet) -> Result<BetView>;                 // replaces the details; the budget and state stay
 pub fn set_bet_state(s, campaign_id, state) -> Result<BetView>;               // running needs a budget
 pub fn add_opportunity(s, profile, text, url, dated_on) -> Result<()>;
 pub fn set_fit(s, lead_id, fit, reason, guess, why_person) -> Result<LeadView>;
@@ -272,30 +284,35 @@ impl Output { pub fn success(data: impl Serialize, next: &[&str]) -> Result<Outp
 pub fn output::table(headers: &[&str], rows: &[Vec<String>], width: usize) -> String;
 pub fn menu::step(items: &[Item], selected: usize, key: KeyEvent) -> Step;
 pub fn menu::choose(heading: &str, items: &[Item]) -> Result<Option<usize>>;
+pub fn menu::pause() -> Result<()>;                                         // keeps a result on the screen until a key is pressed
 ```
 
 ### Status rules
 
-- **Active** means Ready, Waiting, Replied, Meeting or Snoozed. One active lead per company per profile. Colleagues can be Not ready at the same time.
-- `change` allows any move, except into Ready while something is missing. `change` to Waiting outside `mark_sent` sets `due_on` only.
-- `mark_sent`: a first message is due again after 4 working days. A follow-up sets 5. An answer sets 4 and resets `sent_count` to 1, so an active conversation gets two more follow-ups. `sent_count` counts the first message and follow-ups, with a maximum of 3.
+- **Active** means Ready, Waiting, Replied, Meeting or Snoozed. One active lead per company per profile. Colleagues can be Not ready at the same time. A complete one shows "Waiting for <name> at the same company". When a lead stops being active, for any reason, or its person is deleted, the oldest complete lead at that company becomes Ready.
+- `change` allows any move, except into Ready while something is missing. `change` to Waiting outside `mark_sent` sets `due_on` only. Moving a Closed lead to Ready sets `sent_count` to 0, so the next message is a first message; the bet still counts the person as contacted.
+- A saved `next_step` is cleared when the status changes or a message is sent.
+- `mark_sent`: a first message is due again after 4 working days. A follow-up sets 5. An answer sets 4 and resets `sent_count` to 1, so an active conversation gets two more follow-ups. `sent_count` counts the first message and follow-ups, with a maximum of 3. During Meeting, the status and its date stay.
 - `sweep`: Waiting with `sent_count` 3 and a past due date closes as "No response". Snoozed with a due date reached returns to `snoozed_from`.
 - A reply sets Replied. "Not now" and "out of office" with a date set Snoozed. "Not interested" closes. "Opt-out" calls `opt_out`.
 - **Today order:** Replied; Waiting and due; then Ready. Ready is sorted by reason to talk now, fit yes before maybe, then newest signal, and is limited to `weekly_target / 5` rounded up.
-- Undo looks at the newest thing a person did in this profile, restores the lead and message, and names what and who: "Closed as won: Mara Lindqvist". When that newest thing is an opt-out, a correction, a bounce, a deletion, a budget approval or a change to a bet, it changes nothing and returns `usage`: "The last change was <what>, and it cannot be undone." It never passes over it to an older change. It never reopens a lead that an opt-out closed, also one from another profile. With nothing left it says "There is nothing to undo."
+- Undo looks at the newest thing a person did in this profile, restores the lead and message, and names what and who: "Closed as won: Mara Lindqvist". When that newest thing is an opt-out, a correction, a bounce, a deletion, a budget approval or adding or changing a bet, it changes nothing and returns `usage`: "The last change was <what>, and it cannot be undone." It never passes over it to an older change. It never reopens a lead that an opt-out closed, also one from another profile. Bringing an active lead back moves a colleague who became Ready in the meantime to Not ready. With nothing left it says "There is nothing to undo."
 - Undo ignores changes the program makes by itself, such as `sweep`, and new contacts found by research. When a person's action also changes the status, one event restores both.
 - Undone events count nowhere: not in weeks, bets, "said", history, or the newest reply and sent event.
-- An opt-out closes every active lead of that person, and of everyone at the blocked company domain, in every profile, as "Opted out". From free mail, it closes only the leads of people with that address. Not ready leads stay, but cannot become active.
+- An opt-out blocks the person's addresses, their company's domain, and the domain of each of their addresses, but never a shared domain. It closes every active lead of that person, and of everyone at a blocked domain, in every profile, as "Opted out". From free mail, it closes only the leads of people with that address. Not ready leads stay, but cannot become active.
 - Opt-outs follow the person. `add_contact`, `use_in_bet`, `save_message`, `change_status` into an active status and `mark_sent` return `do_not_contact` when, in any profile, the company name or domain matches a company whose domain is on the do-not-contact list, or a person with the same name at the same known company opted out and this was not corrected. When `add_contact` recognises the person, it also adds the new address to the list. Two people with the same name and no company stay separate.
-- Correcting an opt-out needs the person. The command asks in a terminal. Without one it needs `--user-said "<their words>"`, which is saved, or it returns exit code 3.
+- A bounce is not an opt-out. The address becomes invalid in every profile and stays invalid, whatever a later check, lookup or import says. Adding the person again with another address works. Adding someone new with only bounced addresses returns `do_not_contact`.
+- `find_emails` asks again for someone whose addresses are all invalid, once for each number of invalid addresses, and never saves an address known to be dead.
+- Correcting an opt-out works from any profile's record of the person: the same address, or the same name at the same company. A colleague's own opt-out stays. It needs the person. The command asks in a terminal. Without one it needs `--user-said "<their words>"`, which is saved, or it returns exit code 3.
 - A person can move a lead without a usable address by hand, but the program does not help to email it. In every status except Closed, when the next message is a First or Followup, `LeadView.missing` gives the reason. `email` is then null, and `footer` and `checks` are empty.
 - When the footer names a source, a lead without a source label or link cannot become Ready, and its first message cannot be marked sent: "Missing: where you found them". Import uses the host name of the source link as the label, or leaves it empty.
-- `set_fit` needs a reason. `recipes::run` needs a running bet, otherwise `usage`: "Start the bet first." A run that stops because the budget is used up keeps what it saved, and `budget_exceeded` says how much was charged and saved.
+- `set_fit` needs a reason. Fit no closes an active lead as "Not a fit", in the same event, so one undo restores both. A Not ready lead stays Not ready. `recipes::run` needs a running bet, otherwise `usage`: "Start the bet first." A run that stops because the budget is used up keeps what it saved, and `budget_exceeded` says how much was charged and saved.
 - The do-not-contact check for a lead uses the company domain and all the person's addresses except invalid ones, even when none is usable.
-- `refresh_lead(tx, lead_id, today)` in `src/service/mod.rs` moves a lead between Not ready and Ready to match what is missing. Ready also needs a postal address when a line uses it, no do-not-contact entry and no busy company. It runs after `save_message`, `set_fit`, `add_contact` (all leads of that person), `mark_bounced`, `update_profile` and `correct_opt_out`.
+- `refresh_lead(tx, lead_id, today)` in `src/service/mod.rs` moves a lead between Not ready and Ready to match what is missing. Ready also needs a postal address when a line uses it, no opt-out and no busy company. It never moves another status: only `mark_bounced` moves a Waiting, Replied, Meeting or Snoozed lead to Not ready, when no usable address is left. It runs after `save_message`, `set_fit`, `add_contact` (all leads of that person), `mark_bounced`, `update_profile` and `correct_opt_out`.
 - The message kind follows the lead when it is used, not when it was drafted: Replied gives Answer, otherwise `sent_count` 0 gives First, else Followup.
 - `mark_sent` also refuses `company_busy`, and a first message or follow-up without a usable address. `sent_body` is the body, an empty line, then the footer lines, exactly as copied. `sent_at` has the same date as the event.
-- A shared domain is never stored as a company's domain or used to match one. `add_contact` merges by name only when the company name or domain is known. The domain of `source_url` is not checked against do-not-contact entries.
+- A shared domain is never stored as a company's domain or used to match one. A company matches by domain, or by name when one side has no domain; the missing domain is then filled in. Two companies with the same name and different domains stay separate. `add_contact` merges by name only when the company name or domain is known. The domain of `source_url` is not checked against do-not-contact entries.
+- Importing again never changes or adds to a lead, message or address that is already there. Only an old opt-out still closes active leads.
 - After deleting a person, run `PRAGMA wal_checkpoint(TRUNCATE)`, so their text does not stay in the write-ahead log.
 - Deleting a person also clears `result_json` and `request_json` on every lookup that names them or their address, even one saved under a colleague or the company. The charge stays.
 - Consent recorded for an address, with its source and date, lifts both country blocks: "consent needed" and "unknown".
@@ -340,7 +357,7 @@ The page polls `/api/state` every 2 seconds and reloads its data when `revision`
 
 ### Listening for browser requests
 
-`pipeline listen [--wait SECONDS]` waits up to 1500 seconds by default, writes a heartbeat every 2 seconds, claims the oldest waiting request, prints it once in the output shape and exits 0. On timeout, `data` is `null`. A request in `working` for over 10 minutes returns to `waiting`. `pipeline request finish ID [--failed] --result TEXT` completes it. The agent state is `working` if any request is in progress, `listening` if the heartbeat is under 6 seconds old, otherwise `away`.
+`pipeline listen [--wait SECONDS]` waits up to 1500 seconds by default, writes a heartbeat every 2 seconds, claims the oldest waiting request, prints it once in the output shape and exits 0. On timeout, `data` is `null`. A request in `working` for over 10 minutes returns to `waiting`. `pipeline request finish ID [--failed] --result TEXT` completes it. The agent state is `working` if any request is in progress, `listening` if the heartbeat is under 6 seconds old, otherwise `away`. A request claimed over 10 minutes ago does not count as in progress.
 
 ### Recipe file
 

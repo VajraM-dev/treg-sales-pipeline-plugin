@@ -1,11 +1,18 @@
+use std::collections::HashMap;
+
 use jiff::civil::Date;
 
 use crate::Result;
 use crate::model::*;
-use crate::rules;
-use crate::store::{Store, contacts as contact_store, leads as lead_store};
+use crate::rules::{self, CountryRules};
+use crate::store::{
+    Store, contacts as contact_store, leads as lead_store, messages, profiles as profile_store,
+};
 
-use super::{profile_or_err, record_event_at, timestamp_for_date, view_lead_for};
+use super::{
+    display_next_step, is_active, profile_or_err, record_event_at, save_lead, shown_missing,
+    timestamp_for_date, view_lead_for,
+};
 
 pub fn today(s: &mut Store, profile: i64, today: Date) -> Result<TodayView> {
     let needs_sweep = {
@@ -26,7 +33,7 @@ pub fn today(s: &mut Store, profile: i64, today: Date) -> Result<TodayView> {
                     } else {
                         "Back from snooze".into()
                     };
-                    lead_store::update_lead(tx, &next)?;
+                    save_lead(tx, &lead, &next, today)?;
                     record_event_at(
                         tx,
                         timestamp_for_date(today),
@@ -108,27 +115,65 @@ pub fn today(s: &mut Store, profile: i64, today: Date) -> Result<TodayView> {
     })
 }
 
+/// Reads each table once, because it shows every lead.
 pub fn board(s: &mut Store, profile: i64) -> Result<BoardView> {
     let conn = s.read();
-    profile_or_err(conn, profile)?;
+    let profile = profile_or_err(conn, profile)?;
     let today = crate::today();
+    let rules = CountryRules::shipped();
+    let bets: HashMap<i64, String> = profile_store::campaigns(conn, profile.id)?
+        .into_iter()
+        .map(|bet| (bet.id, bet.title))
+        .collect();
+    let people: HashMap<i64, Person> = contact_store::people(conn, profile.id)?
+        .into_iter()
+        .map(|person| (person.id, person))
+        .collect();
+    let companies: HashMap<i64, String> = contact_store::companies(conn, profile.id)?
+        .into_iter()
+        .map(|company| (company.id, company.name))
+        .collect();
+    let routes = contact_store::routes_by_person(conn, profile.id)?;
+    let drafted = messages::drafted_leads(conn, profile.id)?;
+    let leads = lead_store::leads(conn, profile.id)?;
+    let mut active: HashMap<i64, &str> = HashMap::new();
+    for lead in leads.iter().filter(|lead| is_active(lead.status)) {
+        if let Some(person) = people.get(&lead.person_id)
+            && let Some(company_id) = person.company_id
+        {
+            active.entry(company_id).or_insert(&person.name);
+        }
+    }
     let mut cards = Vec::new();
-    for lead in lead_store::leads(conn, profile)? {
+    for lead in &leads {
+        let Some(person) = people.get(&lead.person_id) else {
+            continue;
+        };
         if lead.fit == Fit::No {
             continue;
         }
-        let view = view_lead_for(conn, &lead, today)?;
         cards.push(CardView {
-            lead_id: view.lead_id,
-            person_id: view.person_id,
-            name: view.name,
-            company: view.company,
-            city: view.city,
-            bet: view.bet,
-            status: view.status,
-            status_since: view.status_since,
-            next_step: view.next_step,
-            missing: view.missing,
+            lead_id: lead.id,
+            person_id: person.id,
+            name: person.name.clone(),
+            company: person
+                .company_id
+                .and_then(|id| companies.get(&id).cloned())
+                .unwrap_or_default(),
+            city: person.city.clone(),
+            bet: bets.get(&lead.campaign_id).cloned().unwrap_or_default(),
+            status: lead.status,
+            status_since: lead.status_since,
+            next_step: display_next_step(lead, today),
+            missing: shown_missing(
+                lead,
+                person,
+                routes.get(&person.id).map_or(&[], Vec::as_slice),
+                drafted.contains(&lead.id),
+                rules,
+                &profile,
+                person.company_id.and_then(|id| active.get(&id).copied()),
+            ),
             stale: lead.status == Status::Waiting
                 && lead.due_on.is_none()
                 && lead.next_step.trim().is_empty(),
@@ -238,7 +283,7 @@ mod tests {
         let error = service::undo(&mut s, profile).unwrap_err();
         assert_eq!(
             error.message,
-            "The last change was adding, starting or stopping a bet, and it cannot be undone."
+            "The last change was adding or changing a bet, and it cannot be undone."
         );
         let lead_row = crate::store::leads::lead(s.read(), lead).unwrap().unwrap();
         assert_eq!(lead_row.status, Status::Closed);

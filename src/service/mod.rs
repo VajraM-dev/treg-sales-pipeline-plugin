@@ -1,6 +1,7 @@
 //! Every operation. The command line and the dashboard call these and nothing below them.
 
 pub mod bets;
+mod blocked;
 pub mod contacts;
 pub mod leads;
 pub mod profiles;
@@ -16,21 +17,26 @@ pub use requests::*;
 pub use today::*;
 pub use undo::*;
 
+use std::collections::{BTreeSet, HashMap};
+
 use jiff::Timestamp;
 use jiff::ToSpan;
 use jiff::civil::{Date, Weekday};
 use jiff::tz::TimeZone;
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Error, Kind};
 use crate::model::*;
 use crate::rules::{self, CountryRule, CountryRules, Missing};
+use crate::store::contacts as contact_store;
 use crate::store::leads as lead_store;
 use crate::store::messages;
 use crate::store::profiles as profile_store;
-use crate::store::{self, Store, suppression};
+use crate::store::{Store, suppression};
+
+pub(crate) use blocked::{Blocked, company_of, ready_suppressed, same_people};
 
 pub(crate) fn failure(code: &'static str, message: &str) -> Error {
     Error::new(Kind::Failure, code, message)
@@ -141,14 +147,6 @@ pub(crate) fn record_event_at(
     Ok(())
 }
 
-pub(crate) fn bump_revision(tx: &Transaction) -> crate::Result<()> {
-    let revision: i64 = store::get_meta(tx, "revision")?
-        .and_then(|text| text.parse().ok())
-        .unwrap_or(0);
-    store::set_meta(tx, "revision", &(revision + 1).to_string())?;
-    Ok(())
-}
-
 pub(crate) fn usable_rule<'a>(
     person: &Person,
     routes: &[Route],
@@ -178,10 +176,6 @@ pub(crate) fn explain_missing(missing: &Missing) -> String {
         Missing::Source => "Missing: where you found them".into(),
         Missing::Message => "Missing: a message".into(),
     }
-}
-
-pub(crate) fn needs_postal(rule: Option<&CountryRule>) -> bool {
-    rules::needs_postal_address(rule)
 }
 
 pub(crate) fn message_kind(lead: &Lead) -> MessageKind {
@@ -303,6 +297,9 @@ fn display_next_step(lead: &Lead, today: Date) -> String {
     }
 }
 
+/// Starts the history entry for a bounced address, which follows it.
+pub(crate) const BOUNCED: &str = "Email bounced: ";
+
 fn is_active(status: Status) -> bool {
     matches!(
         status,
@@ -322,45 +319,94 @@ pub(crate) fn missing_text(
         return Some(explain_missing(&missing));
     }
     let rule = usable_rule(person, routes, rules);
-    if needs_postal(rule) && profile.postal_address.trim().is_empty() {
+    if rules::needs_postal_address(rule) && profile.postal_address.trim().is_empty() {
         return Some("Missing: your postal address".into());
     }
     None
 }
 
+/// What Not ready shows, or why a message cannot be sent in another status. A complete lead can still
+/// wait for a colleague.
+fn shown_missing(
+    lead: &Lead,
+    person: &Person,
+    routes: &[Route],
+    has_draft: bool,
+    rules: &CountryRules,
+    profile: &Profile,
+    colleague: Option<&str>,
+) -> Option<String> {
+    let text = || missing_text(lead, person, routes, has_draft, rules, profile);
+    match lead.status {
+        Status::NotReady => text()
+            .or_else(|| colleague.map(|name| format!("Waiting for {name} at the same company"))),
+        Status::Closed => None,
+        _ if message_kind(lead) != MessageKind::Answer
+            && rules::usable_email(person, routes, rules).is_none() =>
+        {
+            text()
+        }
+        _ => None,
+    }
+}
+
+/// Saves a changed lead. One that is no longer active makes room for a colleague.
+pub(crate) fn save_lead(
+    tx: &Transaction,
+    old: &Lead,
+    next: &Lead,
+    today: Date,
+) -> crate::Result<()> {
+    lead_store::update_lead(tx, next)?;
+    if is_active(old.status) && !is_active(next.status) {
+        let person = person_or_err(tx, next.person_id)?;
+        free_company(tx, person.company_id, Some(next.id), today)?;
+    }
+    Ok(())
+}
+
+/// Lets a complete lead at this company become Ready.
+pub(crate) fn free_company(
+    tx: &Transaction,
+    company_id: Option<i64>,
+    except: Option<i64>,
+    today: Date,
+) -> crate::Result<()> {
+    let Some(company_id) = company_id else {
+        return Ok(());
+    };
+    for lead in lead_store::leads_at_company(tx, company_id)? {
+        if lead.status == Status::NotReady && Some(lead.id) != except {
+            refresh_lead_logged(tx, lead.id, today)?;
+        }
+    }
+    Ok(())
+}
+
+/// Moves a lead between Not ready and Ready to match what is missing.
 pub(crate) fn refresh_lead(tx: &Transaction, lead_id: i64, today: Date) -> crate::Result<()> {
     let lead = lead_or_err(tx, lead_id)?;
+    if !matches!(lead.status, Status::NotReady | Status::Ready) {
+        return Ok(());
+    }
     let person = person_or_err(tx, lead.person_id)?;
-    let routes = load_routes(tx, person.id)?;
+    let routes = contact_store::routes(tx, person.id)?;
     let campaign = campaign_or_err(tx, lead.campaign_id)?;
     let profile = profile_of_campaign(tx, &campaign)?;
     let rules = CountryRules::shipped();
     let has_draft = messages::draft(tx, lead.id)?.is_some();
-    let missing = missing_text(&lead, &person, &routes, has_draft, &rules, &profile);
-    let suppressed = ready_suppressed(tx, &person, &routes)?;
-    match lead.status {
-        Status::NotReady => {
-            if missing.is_none()
-                && !suppressed
-                && !company_busy(tx, profile.id, person.company_id, Some(lead.id))?
-            {
-                let next = rules::change(&lead, Status::Ready, &Detail::None, None, today)?;
-                lead_store::update_lead(tx, &next)?;
-            }
-        }
-        Status::Ready => {
-            if missing.is_some() || suppressed {
-                let next = rules::change(&lead, Status::NotReady, &Detail::None, None, today)?;
-                lead_store::update_lead(tx, &next)?;
-            }
-        }
-        Status::Waiting | Status::Replied | Status::Meeting | Status::Snoozed => {
-            if rules::usable_email(&person, &routes, &rules).is_none() {
-                let next = rules::change(&lead, Status::NotReady, &Detail::None, None, today)?;
-                lead_store::update_lead(tx, &next)?;
-            }
-        }
-        Status::Closed => {}
+    let ready = missing_text(&lead, &person, &routes, has_draft, rules, &profile).is_none()
+        && (lead.status == Status::Ready
+            || busy_colleague(tx, person.company_id, lead.id)?.is_none())
+        && !ready_suppressed(tx, &person, &routes)?;
+    let to = if ready {
+        Status::Ready
+    } else {
+        Status::NotReady
+    };
+    if to != lead.status {
+        let next = rules::change(&lead, to, &Detail::None, None, today)?;
+        save_lead(tx, &lead, &next, today)?;
     }
     Ok(())
 }
@@ -372,48 +418,48 @@ pub(crate) fn refresh_lead_logged(
 ) -> crate::Result<()> {
     let before = lead_or_err(tx, lead_id)?;
     refresh_lead(tx, lead_id, today)?;
-    let after = lead_or_err(tx, lead_id)?;
-    if before.status != after.status {
-        let campaign = campaign_or_err(tx, after.campaign_id)?;
-        let text = match after.status {
-            Status::Ready => "Became ready.",
-            Status::NotReady => "Not ready.",
-            _ => "Status changed.",
-        };
-        record_event_at(
-            tx,
-            timestamp_for_date(today),
-            campaign.profile_id,
-            Some(after.person_id),
-            Some(after.id),
-            EventKind::Status,
-            text,
-            None,
-        )?;
-    }
-    Ok(())
+    log_move(tx, &before, today)
 }
 
-pub(crate) fn company_busy(
-    conn: &Connection,
-    profile_id: i64,
-    company_id: Option<i64>,
-    exclude_lead: Option<i64>,
-) -> crate::Result<bool> {
-    let Some(company_id) = company_id else {
-        return Ok(false);
+/// Records a move the program made by itself.
+pub(crate) fn log_move(tx: &Transaction, before: &Lead, today: Date) -> crate::Result<()> {
+    let after = lead_or_err(tx, before.id)?;
+    if before.status == after.status {
+        return Ok(());
+    }
+    let text = if after.status == Status::Ready {
+        "Became ready."
+    } else {
+        "Not ready."
     };
-    let count: i64 = conn.query_row(
-        "SELECT count(*) FROM leads l
-         JOIN campaigns c ON c.id = l.campaign_id
-         JOIN people p ON p.id = l.person_id
-         WHERE c.profile_id = ?1 AND p.company_id = ?2
-           AND l.status IN ('ready','waiting','replied','meeting','snoozed')
-           AND (?3 IS NULL OR l.id != ?3)",
-        params![profile_id, company_id, exclude_lead],
-        |r| r.get(0),
-    )?;
-    Ok(count > 0)
+    record_event_at(
+        tx,
+        timestamp_for_date(today),
+        campaign_or_err(tx, after.campaign_id)?.profile_id,
+        Some(after.person_id),
+        Some(after.id),
+        EventKind::Status,
+        text,
+        None,
+    )
+}
+
+/// Who holds the one active place at this company, apart from this lead.
+pub(crate) fn busy_colleague(
+    conn: &Connection,
+    company_id: Option<i64>,
+    lead_id: i64,
+) -> crate::Result<Option<String>> {
+    let Some(company_id) = company_id else {
+        return Ok(None);
+    };
+    let active = lead_store::leads_at_company(conn, company_id)?
+        .into_iter()
+        .find(|lead| lead.id != lead_id && is_active(lead.status));
+    match active {
+        Some(lead) => Ok(Some(person_or_err(conn, lead.person_id)?.name)),
+        None => Ok(None),
+    }
 }
 
 pub(crate) fn other_profile_warning(
@@ -606,10 +652,7 @@ pub(crate) fn view_lead_for(
     let profile = profile_or_err(conn, campaign.profile_id)?;
     let person = person_or_err(conn, lead.person_id)?;
     let routes = crate::store::contacts::routes(conn, person.id)?;
-    let company = match person.company_id {
-        Some(id) => crate::store::contacts::company(conn, id)?,
-        None => None,
-    };
+    let company = company_of(conn, &person)?;
     let company_name = company
         .as_ref()
         .map(|company| company.name.clone())
@@ -623,16 +666,20 @@ pub(crate) fn view_lead_for(
     let rules = CountryRules::shipped();
     let draft = messages::draft(conn, lead.id)?;
     let has_draft = draft.is_some();
-    let usable = rules::usable_email(&person, &routes, &rules);
-    let missing = if lead.status == Status::NotReady
-        || (lead.status != Status::Closed
-            && message_kind(lead) != MessageKind::Answer
-            && usable.is_none())
-    {
-        missing_text(lead, &person, &routes, has_draft, &rules, &profile)
-    } else {
-        None
+    let usable = rules::usable_email(&person, &routes, rules);
+    let colleague = match lead.status {
+        Status::NotReady => busy_colleague(conn, person.company_id, lead.id)?,
+        _ => None,
     };
+    let missing = shown_missing(
+        lead,
+        &person,
+        &routes,
+        has_draft,
+        rules,
+        &profile,
+        colleague.as_deref(),
+    );
     let chosen_id = usable.map(|route| route.id);
     let email = usable.map(|route| route.value.clone());
     let rule =
@@ -649,7 +696,7 @@ pub(crate) fn view_lead_for(
     };
     let kind = message_kind(lead);
     let message = draft.as_ref().map(|draft| {
-        let footer = message_footer(&person, &rules, &profile, kind, usable);
+        let footer = message_footer(&person, rules, &profile, kind, usable);
         MessageView {
             kind,
             body: draft.body.clone(),
@@ -755,17 +802,16 @@ pub(crate) fn view_lead_for(
 
 pub(crate) fn view_contact(conn: &Connection, person_id: i64) -> crate::Result<ContactView> {
     let person = person_or_err(conn, person_id)?;
-    let company = match person.company_id {
-        Some(id) => crate::store::contacts::company(conn, id)?,
-        None => None,
-    };
-    let routes = crate::store::contacts::routes(conn, person.id)?;
-    let person_leads: Vec<Lead> = lead_store::leads(conn, person.profile_id)?
-        .into_iter()
-        .filter(|lead| lead.person_id == person.id)
-        .collect();
-    let newest = person_leads.iter().max_by_key(|lead| lead.id);
-    let row = contact_row(conn, &person, company.as_ref(), &person_leads)?;
+    let company = company_of(conn, &person)?;
+    let routes = contact_store::routes(conn, person.id)?;
+    let person_leads = lead_store::leads_for_person(conn, person.id)?;
+    let newest = person_leads.last();
+    let row = RowData::load(conn, person.profile_id)?.row(
+        &person,
+        company.as_ref(),
+        &person_leads,
+        &routes,
+    )?;
     let signals = match person.company_id {
         Some(id) => crate::store::contacts::signals(conn, id)?,
         None => Vec::new(),
@@ -829,68 +875,77 @@ pub(crate) fn view_contact(conn: &Connection, person_id: i64) -> crate::Result<C
     })
 }
 
-pub(crate) fn contact_row(
-    conn: &Connection,
-    person: &Person,
-    company: Option<&Company>,
-    person_leads: &[Lead],
-) -> crate::Result<ContactRow> {
-    let leads = person_leads;
-    let mut bet_order: Vec<(Timestamp, i64, String)> = Vec::new();
-    for lead in leads {
-        if let Some(campaign) = profile_store::campaign(conn, lead.campaign_id)? {
-            bet_order.push((campaign.created_at, campaign.id, campaign.title));
-        }
+/// What the contact rows of one profile need, read once.
+pub(crate) struct RowData {
+    blocked: Blocked,
+    campaigns: HashMap<i64, Campaign>,
+    last_sent: HashMap<i64, Timestamp>,
+}
+
+impl RowData {
+    pub fn load(conn: &Connection, profile_id: i64) -> crate::Result<RowData> {
+        Ok(RowData {
+            blocked: Blocked::load(conn)?,
+            campaigns: profile_store::campaigns(conn, profile_id)?
+                .into_iter()
+                .map(|campaign| (campaign.id, campaign))
+                .collect(),
+            last_sent: messages::last_sent(conn, profile_id)?,
+        })
     }
-    bet_order.sort_by(|a, b| b.cmp(a));
-    let bets = bet_order.into_iter().map(|(_, _, title)| title).collect();
-    let last: Option<Timestamp> = conn
-        .query_row(
-            "SELECT m.sent_at FROM messages m JOIN leads l ON l.id = m.lead_id
-             WHERE l.person_id = ?1 AND m.sent_at IS NOT NULL
-             ORDER BY m.sent_at DESC, m.id DESC LIMIT 1",
-            [person.id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let last_contact = last.map(utc_date);
-    let routes = crate::store::contacts::routes(conn, person.id)?;
-    let blocked = ready_suppressed(conn, person, &routes)?;
-    let newest = leads.iter().max_by_key(|lead| lead.id);
-    let state = if blocked {
-        ContactState::DoNotContact
-    } else {
-        match newest {
-            None => ContactState::NoBet,
-            Some(lead) if lead.fit == Fit::No => ContactState::NotAFit,
-            Some(lead) => match lead.status {
-                Status::NotReady => ContactState::NotReady,
-                Status::Ready => ContactState::Ready,
-                Status::Waiting => ContactState::Waiting,
-                Status::Replied => ContactState::Replied,
-                Status::Meeting => ContactState::Meeting,
-                Status::Snoozed => ContactState::Snoozed,
-                Status::Closed => ContactState::Closed,
-            },
-        }
-    };
-    let today = crate::today();
-    let old = person.found_on < today - 1.year();
-    let suggest_delete = last_contact.is_none() && old;
-    Ok(ContactRow {
-        person_id: person.id,
-        name: person.name.clone(),
-        role: person.role.clone(),
-        company: company.map(|c| c.name.clone()).unwrap_or_default(),
-        industry: company.map(|c| c.industry.clone()).unwrap_or_default(),
-        size: company.map(|c| c.size.clone()).unwrap_or_default(),
-        city: person.city.clone(),
-        country: person.country.clone(),
-        bets,
-        last_contact,
-        state,
-        suggest_delete,
-    })
+
+    /// `leads` are this person's, oldest first.
+    pub fn row(
+        &self,
+        person: &Person,
+        company: Option<&Company>,
+        leads: &[Lead],
+        routes: &[Route],
+    ) -> crate::Result<ContactRow> {
+        let mut bets: Vec<&Campaign> = leads
+            .iter()
+            .filter_map(|lead| self.campaigns.get(&lead.campaign_id))
+            .collect();
+        bets.sort_by_key(|bet| std::cmp::Reverse((bet.created_at, bet.id)));
+        let bets = bets.into_iter().map(|bet| bet.title.clone()).collect();
+        let last_contact = self.last_sent.get(&person.id).copied().map(utc_date);
+        let blocked = self.blocked.person(person, routes, company)?;
+        let newest = leads.last();
+        let state = if blocked {
+            ContactState::DoNotContact
+        } else {
+            match newest {
+                None => ContactState::NoBet,
+                Some(lead) if lead.fit == Fit::No => ContactState::NotAFit,
+                Some(lead) => match lead.status {
+                    Status::NotReady => ContactState::NotReady,
+                    Status::Ready => ContactState::Ready,
+                    Status::Waiting => ContactState::Waiting,
+                    Status::Replied => ContactState::Replied,
+                    Status::Meeting => ContactState::Meeting,
+                    Status::Snoozed => ContactState::Snoozed,
+                    Status::Closed => ContactState::Closed,
+                },
+            }
+        };
+        let today = crate::today();
+        let old = person.found_on < today - 1.year();
+        let suggest_delete = last_contact.is_none() && old;
+        Ok(ContactRow {
+            person_id: person.id,
+            name: person.name.clone(),
+            role: person.role.clone(),
+            company: company.map(|c| c.name.clone()).unwrap_or_default(),
+            industry: company.map(|c| c.industry.clone()).unwrap_or_default(),
+            size: company.map(|c| c.size.clone()).unwrap_or_default(),
+            city: person.city.clone(),
+            country: person.country.clone(),
+            bets,
+            last_contact,
+            state,
+            suggest_delete,
+        })
+    }
 }
 
 pub(crate) fn budget_view(
@@ -912,8 +967,13 @@ pub(crate) fn budget_view(
 }
 
 pub(crate) fn bet_view(conn: &Connection, campaign: &Campaign) -> crate::Result<BetView> {
-    let leads = lead_store::leads_in_campaign(conn, campaign.id)?;
-    let contacted = leads.iter().filter(|lead| lead.sent_count > 0).count() as u32;
+    // `sent_count` starts again when a closed lead is reopened, so sent messages count too.
+    let contacted: u32 = conn.query_row(
+        "SELECT count(*) FROM leads l WHERE l.campaign_id = ?1 AND (l.sent_count > 0 OR EXISTS
+         (SELECT 1 FROM messages m WHERE m.lead_id = l.id AND m.sent_at IS NOT NULL))",
+        [campaign.id],
+        |r| r.get(0),
+    )?;
     let replied: i64 = conn.query_row(
         "SELECT count(DISTINCT e.lead_id) FROM events e
          JOIN leads l ON l.id = e.lead_id
@@ -970,299 +1030,62 @@ pub(crate) fn profile_of_campaign(
     profile_or_err(conn, campaign.profile_id)
 }
 
-pub(crate) fn load_routes(conn: &Connection, person_id: i64) -> crate::Result<Vec<Route>> {
-    crate::store::contacts::routes(conn, person_id)
-}
-
-pub(crate) fn suppress_person(tx: &Transaction, person: &Person, kind: &str) -> crate::Result<()> {
-    let routes = crate::store::contacts::routes(tx, person.id)?;
-    for route in routes {
-        if route.kind == RouteKind::Email {
-            crate::store::suppression::add(tx, &route.value, kind)?;
-        }
-    }
-    if let Some(company_id) = person.company_id
-        && let Some(company) = crate::store::contacts::company(tx, company_id)?
-        && let Some(domain) = company.domain.as_deref()
-        && !rules::is_shared_domain(domain)
-    {
-        crate::store::suppression::add(tx, domain, kind)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn active_opt_out(conn: &Connection, person_id: i64) -> crate::Result<bool> {
-    let mut latest: Option<Event> = None;
-    for event in lead_store::events_for_person(conn, person_id)? {
-        if event.undone || !matches!(event.kind, EventKind::OptOut | EventKind::OptOutCorrected) {
-            continue;
-        }
-        if latest.as_ref().is_none_or(|current| event.id > current.id) {
-            latest = Some(event);
-        }
-    }
-    Ok(latest.is_some_and(|event| event.kind == EventKind::OptOut))
-}
-
-pub(crate) fn company_blocked(
-    conn: &Connection,
-    name: Option<&str>,
-    domain: Option<&str>,
-) -> crate::Result<bool> {
-    let name = name.map(str::trim).filter(|value| !value.is_empty());
-    let domain = domain.map(str::trim).filter(|value| !value.is_empty());
-    let mut domains: Vec<String> = Vec::new();
-    if let Some(domain) = domain {
-        domains.push(domain.to_ascii_lowercase());
-    }
-    if let Some(name) = name
-        && let Ok(normalized) = rules::normalize_domain(name)
-        && !rules::is_shared_domain(&normalized)
-    {
-        domains.push(normalized);
-    }
-    let mut stmt = conn.prepare("SELECT name, domain FROM companies")?;
-    let rows = stmt.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-    })?;
-    for row in rows {
-        let (other_name, other_domain) = row?;
-        let other_name = other_name.trim();
-        let other_domain = other_domain.unwrap_or_default();
-        let other_domain = other_domain.trim();
-        let matches = name.is_some_and(|value| {
-            other_name.eq_ignore_ascii_case(value) || other_domain.eq_ignore_ascii_case(value)
-        }) || domain.is_some_and(|value| {
-            other_domain.eq_ignore_ascii_case(value) || other_name.eq_ignore_ascii_case(value)
-        });
-        if matches && !other_domain.is_empty() && !rules::is_shared_domain(other_domain) {
-            domains.push(other_domain.to_ascii_lowercase());
-        }
-    }
-    domains.sort();
-    domains.dedup();
-    for value in &domains {
-        if suppression::hit(conn, &[value.as_str()])? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn same_company(
-    target_name: Option<&str>,
-    target_domain: Option<&str>,
-    other_name: Option<&str>,
-    other_domain: Option<&str>,
-) -> bool {
-    let target_name = target_name.map(str::trim).filter(|value| !value.is_empty());
-    let target_domain = target_domain
-        .map(str::trim)
-        .filter(|value| !value.is_empty() && !rules::is_shared_domain(value));
-    let other_name = other_name.map(str::trim).filter(|value| !value.is_empty());
-    let other_domain = other_domain
-        .map(str::trim)
-        .filter(|value| !value.is_empty() && !rules::is_shared_domain(value));
-    if target_name.is_none() && target_domain.is_none() {
-        return false;
-    }
-    if other_name.is_none() && other_domain.is_none() {
-        return false;
-    }
-    if let (Some(left), Some(right)) = (target_domain, other_domain)
-        && left.eq_ignore_ascii_case(right)
-    {
-        return true;
-    }
-    if let (Some(left), Some(right)) = (target_name, other_name)
-        && left.eq_ignore_ascii_case(right)
-    {
-        return true;
-    }
-    if let (Some(left), Some(right)) = (target_name, other_domain)
-        && left.eq_ignore_ascii_case(right)
-    {
-        return true;
-    }
-    if let (Some(left), Some(right)) = (target_domain, other_name)
-        && left.eq_ignore_ascii_case(right)
-    {
-        return true;
-    }
-    false
-}
-
-pub(crate) fn matching_opted_out_person(
-    conn: &Connection,
-    name: &str,
-    company_name: Option<&str>,
-    company_domain: Option<&str>,
-) -> crate::Result<bool> {
-    matching_person(conn, name, company_name, company_domain, true)
-}
-
-pub(crate) fn matching_person_exists(
-    conn: &Connection,
-    name: &str,
-    company_name: Option<&str>,
-    company_domain: Option<&str>,
-) -> crate::Result<bool> {
-    matching_person(conn, name, company_name, company_domain, false)
-}
-
-fn matching_person(
-    conn: &Connection,
-    name: &str,
-    company_name: Option<&str>,
-    company_domain: Option<&str>,
-    opted_out_only: bool,
-) -> crate::Result<bool> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Ok(false);
-    }
-    let mut stmt = conn.prepare(
-        "SELECT p.id, p.name, c.name, c.domain FROM people p
-         LEFT JOIN companies c ON c.id = p.company_id",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, Option<String>>(2)?,
-            row.get::<_, Option<String>>(3)?,
-        ))
-    })?;
-    let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-    drop(stmt);
-    for (person_id, other_name, other_company, other_domain) in rows.drain(..) {
-        if !other_name.trim().eq_ignore_ascii_case(name) {
-            continue;
-        }
-        if !same_company(
-            company_name,
-            company_domain,
-            other_company.as_deref(),
-            other_domain.as_deref(),
-        ) {
-            continue;
-        }
-        if !opted_out_only || active_opt_out(conn, person_id)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-pub(crate) fn ready_suppressed(
+/// A person's addresses, and the domains an opt-out blocks with them: their company's, and those of
+/// their addresses.
+fn opt_out_keys(
     conn: &Connection,
     person: &Person,
-    routes: &[Route],
-) -> crate::Result<bool> {
-    let mut values: Vec<String> = Vec::new();
-    for route in routes
-        .iter()
-        .filter(|route| route.kind == RouteKind::Email && route.result != CheckResult::Invalid)
-    {
-        let value = route.value.trim();
-        if value.is_empty() {
-            continue;
-        }
-        values.push(value.to_string());
-        if let Some((_, host)) = value.rsplit_once('@') {
-            let domain = host.trim().to_lowercase();
-            if !domain.is_empty() && !rules::is_shared_domain(&domain) {
-                values.push(domain);
-            }
-        }
-    }
-    let company = match person.company_id {
-        Some(company_id) => crate::store::contacts::company(conn, company_id)?,
-        None => None,
-    };
-    if let Some(company) = &company
-        && let Some(domain) = &company.domain
-        && !rules::is_shared_domain(domain)
-    {
-        values.push(domain.clone());
-    }
-    if !values.is_empty() {
-        let refs: Vec<&str> = values.iter().map(String::as_str).collect();
-        if suppression::hit(conn, &refs)? {
-            return Ok(true);
-        }
-    }
-    if let Some(company) = &company
-        && company_blocked(conn, Some(&company.name), company.domain.as_deref())?
-    {
-        return Ok(true);
-    }
-    if active_opt_out(conn, person.id)? {
-        return Ok(true);
-    }
-    let company_name = company.as_ref().map(|company| company.name.as_str());
-    let company_domain = company
-        .as_ref()
-        .and_then(|company| company.domain.as_deref());
-    if matching_opted_out_person(conn, &person.name, company_name, company_domain)? {
-        return Ok(true);
-    }
-    Ok(false)
-}
-
-pub(crate) fn affected_person_ids(conn: &Connection, target: &Person) -> crate::Result<Vec<i64>> {
-    let target_routes = crate::store::contacts::routes(conn, target.id)?;
-    let target_emails: Vec<String> = target_routes
-        .iter()
+) -> crate::Result<(BTreeSet<String>, BTreeSet<String>)> {
+    let emails: BTreeSet<String> = contact_store::routes(conn, person.id)?
+        .into_iter()
         .filter(|route| route.kind == RouteKind::Email)
         .map(|route| route.value.trim().to_lowercase())
-        .filter(|value| !value.is_empty())
         .collect();
-    let target_domain = match target.company_id {
-        Some(company_id) => crate::store::contacts::company(conn, company_id)?
-            .and_then(|company| company.domain)
-            .map(|domain| domain.trim().to_lowercase())
-            .filter(|domain| !domain.is_empty() && !rules::is_shared_domain(domain)),
-        None => None,
-    };
-    let mut ids = std::collections::BTreeSet::new();
-    ids.insert(target.id);
+    let mut domains: BTreeSet<String> = emails
+        .iter()
+        .filter_map(|email| rules::email_domain(email))
+        .collect();
+    if let Some(domain) = company_of(conn, person)?.and_then(|company| company.domain)
+        && !rules::is_shared_domain(&domain)
+    {
+        domains.insert(domain.trim().to_lowercase());
+    }
+    Ok((emails, domains))
+}
+
+/// This person, and everyone an opt-out by them stops, in every profile.
+pub(crate) fn affected_person_ids(
+    conn: &Connection,
+    target: &Person,
+) -> crate::Result<BTreeSet<i64>> {
+    let (emails, domains) = opt_out_keys(conn, target)?;
+    let mut ids = BTreeSet::from([target.id]);
+    for email in &emails {
+        ids.extend(contact_store::people_with_email(conn, email)?);
+    }
+    if domains.is_empty() {
+        return Ok(ids);
+    }
     for profile in profile_store::profiles(conn)? {
-        for person in crate::store::contacts::people(conn, profile.id)? {
-            if person.id == target.id {
-                continue;
+        for company in contact_store::companies(conn, profile.id)? {
+            if company
+                .domain
+                .is_some_and(|domain| domains.contains(&domain.trim().to_lowercase()))
+            {
+                ids.extend(contact_store::people_in_company(conn, company.id)?);
             }
-            let routes = crate::store::contacts::routes(conn, person.id)?;
-            let email_match = routes.iter().any(|route| {
+        }
+        for (person_id, routes) in contact_store::routes_by_person(conn, profile.id)? {
+            if routes.iter().any(|route| {
                 route.kind == RouteKind::Email
-                    && target_emails.contains(&route.value.trim().to_lowercase())
-            });
-            let domain_match = match &target_domain {
-                Some(domain) => {
-                    let company_match = match person.company_id {
-                        Some(company_id) => crate::store::contacts::company(conn, company_id)?
-                            .and_then(|company| company.domain)
-                            .is_some_and(|other| other.trim().to_lowercase() == *domain),
-                        None => false,
-                    };
-                    company_match
-                        || routes.iter().any(|route| {
-                            route.kind == RouteKind::Email
-                                && route
-                                    .value
-                                    .trim()
-                                    .rsplit_once('@')
-                                    .is_some_and(|(_, host)| host.to_lowercase() == *domain)
-                        })
-                }
-                None => false,
-            };
-            if email_match || domain_match {
-                ids.insert(person.id);
+                    && rules::email_domain(&route.value)
+                        .is_some_and(|domain| domains.contains(&domain))
+            }) {
+                ids.insert(person_id);
             }
         }
     }
-    Ok(ids.into_iter().collect())
+    Ok(ids)
 }
 
 pub(crate) fn opt_out_person_except(
@@ -1271,7 +1094,10 @@ pub(crate) fn opt_out_person_except(
     today: Date,
     skip_lead: Option<i64>,
 ) -> crate::Result<()> {
-    suppress_person(tx, person, "optout")?;
+    let (emails, domains) = opt_out_keys(tx, person)?;
+    for value in emails.iter().chain(&domains) {
+        suppression::add(tx, value, "optout")?;
+    }
     record_event_at(
         tx,
         timestamp_for_date(today),
@@ -1282,13 +1108,9 @@ pub(crate) fn opt_out_person_except(
         "",
         None,
     )?;
-    let affected = affected_person_ids(tx, person)?;
-    for profile in profile_store::profiles(tx)? {
-        for lead in lead_store::leads(tx, profile.id)? {
-            if Some(lead.id) == skip_lead
-                || !affected.contains(&lead.person_id)
-                || !is_active(lead.status)
-            {
+    for person_id in affected_person_ids(tx, person)? {
+        for lead in lead_store::leads_for_person(tx, person_id)? {
+            if Some(lead.id) == skip_lead || !is_active(lead.status) {
                 continue;
             }
             let next = rules::change(
@@ -1300,11 +1122,11 @@ pub(crate) fn opt_out_person_except(
                 None,
                 today,
             )?;
-            lead_store::update_lead(tx, &next)?;
+            save_lead(tx, &lead, &next, today)?;
             record_event_at(
                 tx,
                 timestamp_for_date(today),
-                profile.id,
+                campaign_or_err(tx, lead.campaign_id)?.profile_id,
                 Some(lead.person_id),
                 Some(lead.id),
                 EventKind::Status,
@@ -1316,26 +1138,41 @@ pub(crate) fn opt_out_person_except(
     Ok(())
 }
 
-pub(crate) fn opt_out_person(tx: &Transaction, person: &Person, today: Date) -> crate::Result<()> {
-    opt_out_person_except(tx, person, today, None)
+/// Every record of this person: the same address, or the same name at the same company.
+pub(crate) fn copies_of(conn: &Connection, person: &Person) -> crate::Result<BTreeSet<i64>> {
+    let company = company_of(conn, person)?;
+    let mut ids = BTreeSet::from([person.id]);
+    ids.extend(same_people(
+        conn,
+        &person.name,
+        company.as_ref().map(|company| company.name.as_str()),
+        company
+            .as_ref()
+            .and_then(|company| company.domain.as_deref()),
+    )?);
+    for email in opt_out_keys(conn, person)?.0 {
+        ids.extend(contact_store::people_with_email(conn, &email)?);
+    }
+    Ok(ids)
 }
 
-pub(crate) fn remove_suppressions(tx: &Transaction, person: &Person) -> crate::Result<()> {
-    let routes = crate::store::contacts::routes(tx, person.id)?;
-    let mut values: Vec<String> = routes
-        .into_iter()
-        .filter(|route| route.kind == RouteKind::Email)
-        .map(|route| route.value)
-        .collect();
-    if let Some(company_id) = person.company_id
-        && let Some(company) = crate::store::contacts::company(tx, company_id)?
-        && let Some(domain) = company.domain
-        && !rules::is_shared_domain(&domain)
-    {
-        values.push(domain);
+/// Takes these records of one person off the list. An address that bounced goes back on as a bounce.
+pub(crate) fn remove_opt_out(tx: &Transaction, people: &[Person]) -> crate::Result<()> {
+    for person in people {
+        let (emails, domains) = opt_out_keys(tx, person)?;
+        let values: Vec<&str> = emails.iter().chain(&domains).map(String::as_str).collect();
+        suppression::remove(tx, &values)?;
     }
-    let refs: Vec<&str> = values.iter().map(String::as_str).collect();
-    crate::store::suppression::remove(tx, &refs)
+    for person in people {
+        for event in lead_store::events_for_person(tx, person.id)? {
+            if event.kind == EventKind::Note
+                && let Some(email) = event.text.strip_prefix(BOUNCED)
+            {
+                suppression::add(tx, email, "bounce")?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

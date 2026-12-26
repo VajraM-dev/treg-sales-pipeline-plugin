@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use jiff::civil::Date;
 use serde::Deserialize;
 
@@ -94,9 +96,12 @@ pub fn needs_source(rule: Option<&CountryRule>) -> bool {
 
 impl CountryRules {
     /// The rules built into the program.
-    pub fn shipped() -> CountryRules {
-        serde_json::from_str(include_str!("../../data/country_rules.json"))
-            .expect("built-in rules are valid")
+    pub fn shipped() -> &'static CountryRules {
+        static RULES: LazyLock<CountryRules> = LazyLock::new(|| {
+            serde_json::from_str(include_str!("../../data/country_rules.json"))
+                .expect("built-in rules are valid")
+        });
+        &RULES
     }
 
     /// `named` is as in `email`.

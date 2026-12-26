@@ -6,7 +6,7 @@ use crate::store::{
     Store, contacts as contact_store, profiles as profile_store, requests as request_store,
 };
 
-use super::{bump_revision, campaign_or_err, not_found, person_or_err, profile_or_err, usage};
+use super::{campaign_or_err, not_found, person_or_err, profile_or_err, usage};
 
 pub fn request_add(s: &mut Store, profile: i64, new: NewRequest) -> Result<i64> {
     if new.text.chars().count() > 300 {
@@ -45,6 +45,13 @@ pub fn request_add(s: &mut Store, profile: i64, new: NewRequest) -> Result<i64> 
     })
 }
 
+/// True when the agent took the request over 10 minutes ago and never finished it.
+pub(super) fn stuck(request: &Request, now: Timestamp) -> bool {
+    request
+        .claimed_at
+        .is_some_and(|claimed| now.duration_since(claimed) > SignedDuration::from_secs(600))
+}
+
 /// Called every 2 seconds while listening. Records the heartbeat in `meta` and claims the oldest
 /// waiting request. The revision changes only when a request is claimed or returned to the queue.
 pub fn request_claim(s: &mut Store, now: Timestamp) -> Result<Option<RequestView>> {
@@ -52,9 +59,7 @@ pub fn request_claim(s: &mut Store, now: Timestamp) -> Result<Option<RequestView
         request_store::set_heartbeat(tx, now)?;
         let mut changed = false;
         for mut request in request_store::working_requests(tx)? {
-            if let Some(claimed) = request.claimed_at
-                && now.duration_since(claimed) > SignedDuration::from_secs(600)
-            {
+            if stuck(&request, now) {
                 request.state = RequestState::Waiting;
                 request.claimed_at = None;
                 request.result = None;
@@ -74,13 +79,13 @@ pub fn request_claim(s: &mut Store, now: Timestamp) -> Result<Option<RequestView
             claimed = Some(request_view(tx, &request)?);
         }
         if changed {
-            bump_revision(tx)?;
+            crate::store::bump_revision(tx)?;
         }
         Ok(claimed)
     })
 }
 
-fn request_view(conn: &rusqlite::Connection, request: &Request) -> Result<RequestView> {
+pub(super) fn request_view(conn: &rusqlite::Connection, request: &Request) -> Result<RequestView> {
     let person = match request.person_id {
         Some(id) => contact_store::person(conn, id)?.map(|person| person.name),
         None => None,

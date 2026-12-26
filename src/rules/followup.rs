@@ -14,11 +14,8 @@ pub fn mark_sent(lead: &Lead, kind: MessageKind, today: Date) -> Result<Lead> {
         ));
     }
     let mut next = lead.clone();
-    next.status = Status::Waiting;
-    next.status_since = today;
-    next.snoozed_from = None;
-    next.close_reason = None;
-    next.due_on = Some(match kind {
+    next.next_step = String::new();
+    let due_on = match kind {
         MessageKind::First => {
             next.sent_count = 1;
             add_working_days(today, 4)
@@ -31,7 +28,15 @@ pub fn mark_sent(lead: &Lead, kind: MessageKind, today: Date) -> Result<Lead> {
             next.sent_count = 1;
             add_working_days(today, 4)
         }
-    });
+    };
+    // A message before a call does not cancel the call.
+    if lead.status != Status::Meeting {
+        next.status = Status::Waiting;
+        next.status_since = today;
+        next.snoozed_from = None;
+        next.close_reason = None;
+        next.due_on = Some(due_on);
+    }
     Ok(next)
 }
 
@@ -43,6 +48,7 @@ pub fn sweep(lead: &Lead, today: Date) -> Option<Lead> {
             next.status = Status::Closed;
             next.status_since = today;
             next.close_reason = Some("No response".into());
+            next.next_step = String::new();
             Some(next)
         }
         Status::Snoozed if lead.due_on.is_some_and(|due| due <= today) => {
@@ -50,6 +56,7 @@ pub fn sweep(lead: &Lead, today: Date) -> Option<Lead> {
             next.status = lead.snoozed_from.unwrap_or(Status::Waiting);
             next.status_since = today;
             next.snoozed_from = None;
+            next.next_step = String::new();
             next.due_on = (next.status == Status::Waiting).then_some(today);
             Some(next)
         }

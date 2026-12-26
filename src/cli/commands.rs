@@ -9,17 +9,17 @@ use std::time::{Duration, Instant};
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::{Shell, generate};
 use jiff::civil::Date;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::menu::{self, Item};
 use super::output::{Output, clean, table};
 use crate::error::{Error, Kind, Result};
 use crate::model::{
-    BudgetView, CampaignState, ContactFilter, Detail, Fit, MessageView, NewBet, NewContact,
-    NewProfile, NewRequest, NewRoute, Profile, ProfileKind, ReplyKind, RequestAction, RequestView,
-    RouteKind, Status,
+    BudgetView, Campaign, CampaignState, ContactFilter, Detail, Fit, MessageView, NewBet,
+    NewContact, NewProfile, NewRequest, NewRoute, Profile, ProfileKind, ReplyKind, RequestAction,
+    RequestView, RouteKind, Status,
 };
 use crate::store::{self, Store};
 use crate::treg::Treg;
@@ -303,6 +303,15 @@ pub enum BetCommand {
     )]
     Create(BetArgs),
     #[command(
+        about = "Change a bet's details",
+        after_help = "Example:\n  pipeline bet update 1 --buyer \"Head of finance\""
+    )]
+    Update {
+        bet: String,
+        #[command(flatten)]
+        new: BetArgs,
+    },
+    #[command(
         about = "Start a bet with an approved budget",
         after_help = "Example:\n  pipeline bet start 1"
     )]
@@ -333,10 +342,12 @@ pub enum BetCommand {
     },
 }
 
-#[derive(Args)]
+#[derive(Args, Default, Deserialize)]
+#[serde(default)]
 pub struct BetArgs {
     /// Read a JSON object from this path, or - for standard input.
     #[arg(long)]
+    #[serde(skip)]
     file: Option<String>,
     #[arg(long)]
     title: Option<String>,
@@ -370,6 +381,28 @@ impl BetArgs {
             proof: self.proof.unwrap_or_default(),
             countries: self.countries,
             evidence: self.evidence.unwrap_or_default(),
+        })
+    }
+
+    /// Whatever is not given keeps its value.
+    fn into_update(self, old: Campaign) -> Result<NewBet> {
+        let new = match self.file {
+            Some(path) => read_json(&path)?,
+            None => self,
+        };
+        Ok(NewBet {
+            title: new.title.unwrap_or(old.title),
+            segment: new.segment.unwrap_or(old.segment),
+            problem: new.problem.unwrap_or(old.problem),
+            buyer: new.buyer.unwrap_or(old.buyer),
+            offer: new.offer.unwrap_or(old.offer),
+            proof: new.proof.unwrap_or(old.proof),
+            countries: if new.countries.is_empty() {
+                old.countries
+            } else {
+                new.countries
+            },
+            evidence: new.evidence.unwrap_or(old.evidence),
         })
     }
 }
@@ -1267,6 +1300,16 @@ fn cmd_bet(command: BetCommand) -> Result<Answer> {
                 view.title, view.campaign_id
             );
             Answer::new(view, &["pipeline budget approve ID USD"], text)
+        }
+        BetCommand::Update { bet, new } => {
+            let mut s = open_store()?;
+            let id = resolve_campaign(&mut s, &bet)?;
+            let old = store::profiles::campaign(s.read(), id)?.ok_or_else(|| {
+                Error::new(Kind::Failure, "not_found", "That bet could not be found.")
+            })?;
+            let view = service::update_bet(&mut s, id, new.into_update(old)?)?;
+            let text = format!("Updated {} ({}).", view.title, view.campaign_id);
+            Answer::new(view, &["pipeline bet show ID"], text)
         }
         BetCommand::Start { bet } => set_bet(&bet, CampaignState::Running),
         BetCommand::Stop { bet } => set_bet(&bet, CampaignState::Stopped),
@@ -2341,25 +2384,9 @@ fn default_command() -> Result<Answer> {
                 folder.display()
             ))?;
             if accepted {
-                match import::plan(&folder) {
-                    Ok(plan) => match import::apply(&mut s, &plan) {
-                        Ok(report) => println!(
-                            "Imported {} {}, {} {} and {} {}.",
-                            report.counts.profiles,
-                            plural(report.counts.profiles, "profile", "profiles"),
-                            report.counts.bets,
-                            plural(report.counts.bets, "bet", "bets"),
-                            report.counts.people,
-                            plural(report.counts.people, "person", "people")
-                        ),
-                        Err(error) => println!("The import failed: {}", clean(&error.message)),
-                    },
-                    Err(error) => {
-                        println!(
-                            "The version 1.x data could not be read: {}",
-                            clean(&error.message)
-                        )
-                    }
+                match cmd_import(&folder, true) {
+                    Ok(answer) => answer.output.print(false, &answer.text),
+                    Err(error) => println!("The import failed: {}", clean(&error.message)),
                 }
             }
         }
@@ -2375,6 +2402,7 @@ fn default_command() -> Result<Answer> {
                 }
             }
         }
+        menu::pause()?;
     }
     menu_loop(&mut s)
 }
@@ -2546,11 +2574,13 @@ fn menu_loop(s: &mut Store) -> Result<Answer> {
             _ => continue,
         };
         match result {
+            Ok(answer) if answer.text.is_empty() => continue,
             Ok(answer) => answer.output.print(false, &answer.text),
             Err(error) => {
                 Output::failure(&error, &["pipeline --help"]).print(false, "");
             }
         }
+        menu::pause()?;
     }
     Ok(Answer {
         output: Output::success(json!({}), &["pipeline"])?,
@@ -2682,30 +2712,7 @@ fn interactive_settings() -> Result<Answer> {
         }
         '2' => {
             let folder = prompt("Old data folder")?;
-            let folder = Path::new(&folder);
-            let plan = import::plan(folder)?;
-            let ok = confirm(&format!(
-                "Import {} {}, {} {} and {} {} from {}?",
-                plan.counts.profiles,
-                plural(plan.counts.profiles, "profile", "profiles"),
-                plan.counts.bets,
-                plural(plan.counts.bets, "bet", "bets"),
-                plan.counts.people,
-                plural(plan.counts.people, "person", "people"),
-                folder.display()
-            ))?;
-            if !ok {
-                return Ok(Answer {
-                    output: Output::success(json!({}), &["pipeline"])?,
-                    text: "Nothing was imported.".into(),
-                });
-            }
-            let mut s = open_store()?;
-            let report = import::apply(&mut s, &plan)?;
-            Ok(Answer {
-                output: Output::success(&report, &["pipeline contact list"])?,
-                text: "Import finished.".into(),
-            })
+            cmd_import(Path::new(&folder), false)
         }
         _ => Ok(Answer {
             output: Output::success(json!({}), &["pipeline"])?,

@@ -9,9 +9,6 @@ use crate::store::{decode_json, json};
 const BUDGET_COLUMNS: &str = "id, campaign_id, limit_micro, approved_via, approved_at";
 const LOOKUP_COLUMNS: &str = "id, campaign_id, recipe, step, endpoint, idem_key, request_json, \
     cap_micro, charged_micro, state, call_id, company_id, person_id, result_json, at";
-const LOOKUP_SELECT: &str = "l.id, l.campaign_id, l.recipe, l.step, l.endpoint, l.idem_key, \
-    l.request_json, l.cap_micro, l.charged_micro, l.state, l.call_id, l.company_id, l.person_id, \
-    l.result_json, l.at";
 
 fn read_budget(row: &Row) -> rusqlite::Result<Budget> {
     Ok(Budget {
@@ -94,35 +91,11 @@ pub fn insert_budget(tx: &Transaction, budget: &Budget) -> Result<i64> {
     Ok(tx.last_insert_rowid())
 }
 
-pub fn update_budget(tx: &Transaction, budget: &Budget) -> Result<()> {
-    tx.execute(
-        "UPDATE budgets SET campaign_id = ?1, limit_micro = ?2, approved_via = ?3,
-         approved_at = ?4 WHERE id = ?5",
-        params![
-            budget.campaign_id,
-            budget.limit_micro,
-            budget.approved_via,
-            budget.approved_at,
-            budget.id,
-        ],
-    )?;
-    Ok(())
-}
-
 pub fn lookups(conn: &Connection, campaign_id: i64) -> Result<Vec<Lookup>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {LOOKUP_COLUMNS} FROM lookups WHERE campaign_id = ?1 ORDER BY id"
     ))?;
     let rows = stmt.query_map([campaign_id], read_lookup)?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-pub fn lookups_for_profile(conn: &Connection, profile_id: i64) -> Result<Vec<Lookup>> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT {LOOKUP_SELECT} FROM lookups l JOIN campaigns c ON c.id = l.campaign_id
-         WHERE c.profile_id = ?1 ORDER BY l.id"
-    ))?;
-    let rows = stmt.query_map([profile_id], read_lookup)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 

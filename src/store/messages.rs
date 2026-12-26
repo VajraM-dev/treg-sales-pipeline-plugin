@@ -1,13 +1,14 @@
 //! Reads and writes messages.
 
+use std::collections::{HashMap, HashSet};
+
+use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::Result;
 use crate::model::Message;
 
 const MESSAGE_COLUMNS: &str = "id, lead_id, kind, body, fact_text, created_at, sent_at, sent_body";
-const MESSAGE_SELECT: &str =
-    "m.id, m.lead_id, m.kind, m.body, m.fact_text, m.created_at, m.sent_at, m.sent_body";
 
 fn read_message(row: &Row) -> rusqlite::Result<Message> {
     Ok(Message {
@@ -30,14 +31,24 @@ pub fn messages(conn: &Connection, lead_id: i64) -> Result<Vec<Message>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-pub fn messages_for_profile(conn: &Connection, profile_id: i64) -> Result<Vec<Message>> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT {MESSAGE_SELECT} FROM messages m
-         JOIN leads l ON l.id = m.lead_id
+/// The leads in a profile that have a draft.
+pub fn drafted_leads(conn: &Connection, profile_id: i64) -> Result<HashSet<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT m.lead_id FROM messages m JOIN leads l ON l.id = m.lead_id
+         JOIN campaigns c ON c.id = l.campaign_id WHERE m.sent_at IS NULL AND c.profile_id = ?1",
+    )?;
+    let rows = stmt.query_map([profile_id], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// When each person in a profile was last sent a message.
+pub fn last_sent(conn: &Connection, profile_id: i64) -> Result<HashMap<i64, Timestamp>> {
+    let mut stmt = conn.prepare(
+        "SELECT l.person_id, max(m.sent_at) FROM messages m JOIN leads l ON l.id = m.lead_id
          JOIN campaigns c ON c.id = l.campaign_id
-         WHERE c.profile_id = ?1 ORDER BY m.id"
-    ))?;
-    let rows = stmt.query_map([profile_id], read_message)?;
+         WHERE m.sent_at IS NOT NULL AND c.profile_id = ?1 GROUP BY l.person_id",
+    )?;
+    let rows = stmt.query_map([profile_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -57,19 +68,6 @@ pub fn draft(conn: &Connection, lead_id: i64) -> Result<Option<Message>> {
             &format!(
                 "SELECT {MESSAGE_COLUMNS} FROM messages
                  WHERE lead_id = ?1 AND sent_at IS NULL ORDER BY id DESC LIMIT 1"
-            ),
-            [lead_id],
-            read_message,
-        )
-        .optional()?)
-}
-
-pub fn latest_sent(conn: &Connection, lead_id: i64) -> Result<Option<Message>> {
-    Ok(conn
-        .query_row(
-            &format!(
-                "SELECT {MESSAGE_COLUMNS} FROM messages
-                 WHERE lead_id = ?1 AND sent_at IS NOT NULL ORDER BY id DESC LIMIT 1"
             ),
             [lead_id],
             read_message,
@@ -128,7 +126,6 @@ mod tests {
     use crate::store::contacts::insert_person;
     use crate::store::leads::insert_lead;
     use crate::store::profiles::{insert_campaign, insert_profile};
-    use jiff::Timestamp;
     use jiff::civil::date;
 
     #[test]
@@ -231,7 +228,6 @@ mod tests {
         sent.sent_body = Some(sent.body.clone());
         s.write(|tx| update_message(tx, &sent)).unwrap();
         assert!(draft(s.read(), 1).unwrap().is_none());
-        assert_eq!(latest_sent(s.read(), 1).unwrap().unwrap().id, message_id);
         assert_eq!(messages(s.read(), 1).unwrap().len(), 1);
     }
 }

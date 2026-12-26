@@ -4,13 +4,13 @@ use crate::Result;
 use crate::error::{Error, Kind};
 use crate::model::*;
 use crate::rules::{self, CountryRules};
-use crate::store::{Store, leads as lead_store, messages};
+use crate::store::{Store, contacts as contact_store, leads as lead_store, messages};
 
 use super::{
-    before_state, campaign_or_err, company_busy, failure, lead_or_err, message_footer,
+    before_state, busy_colleague, campaign_or_err, failure, is_active, lead_or_err, message_footer,
     message_kind, missing_text, opt_out_person_except, person_or_err, profile_of_campaign,
-    ready_suppressed, record_event_at, refresh_lead, timestamp_for_date, usable_rule, usage,
-    view_lead,
+    ready_suppressed, record_event_at, refresh_lead, save_lead, timestamp_for_date, usable_rule,
+    usage, view_lead,
 };
 
 pub fn change_status(
@@ -23,16 +23,16 @@ pub fn change_status(
     s.write(|tx| {
         let lead = lead_or_err(tx, lead_id)?;
         let person = person_or_err(tx, lead.person_id)?;
-        let routes = super::load_routes(tx, person.id)?;
+        let routes = contact_store::routes(tx, person.id)?;
         let campaign = campaign_or_err(tx, lead.campaign_id)?;
         let profile = profile_of_campaign(tx, &campaign)?;
         let rules = CountryRules::shipped();
         let draft = messages::draft(tx, lead.id)?;
-        let raw_missing = rules::missing(&lead, &person, &routes, draft.is_some(), &rules);
+        let raw_missing = rules::missing(&lead, &person, &routes, draft.is_some(), rules);
         let next = rules::change(&lead, to, &detail, raw_missing.as_ref(), today)?;
         if next.status == Status::Ready
             && raw_missing.is_none()
-            && super::needs_postal(usable_rule(&person, &routes, &rules))
+            && rules::needs_postal_address(usable_rule(&person, &routes, rules))
             && profile.postal_address.trim().is_empty()
         {
             return Err(Error::new(
@@ -41,10 +41,7 @@ pub fn change_status(
                 "Add your postal address before sending.",
             ));
         }
-        let active = matches!(
-            next.status,
-            Status::Ready | Status::Waiting | Status::Replied | Status::Meeting | Status::Snoozed
-        );
+        let active = is_active(next.status);
         if active && ready_suppressed(tx, &person, &routes)? {
             return Err(Error::new(
                 Kind::Failure,
@@ -52,7 +49,7 @@ pub fn change_status(
                 "This contact is on the do-not-contact list.",
             ));
         }
-        if active && company_busy(tx, profile.id, person.company_id, Some(lead.id))? {
+        if active && busy_colleague(tx, person.company_id, lead.id)?.is_some() {
             return Err(Error::new(
                 Kind::Failure,
                 "company_busy",
@@ -86,7 +83,7 @@ pub fn change_status(
             Detail::NoResponse => (EventKind::Status, "No response".into()),
             Detail::None => (EventKind::Status, String::new()),
         };
-        lead_store::update_lead(tx, &next)?;
+        save_lead(tx, &lead, &next, today)?;
         let before = if is_optout {
             None
         } else {
@@ -116,7 +113,7 @@ pub fn save_message(s: &mut Store, lead_id: i64, body: &str, fact_text: &str) ->
         let person = person_or_err(tx, lead.person_id)?;
         let campaign = campaign_or_err(tx, lead.campaign_id)?;
         let profile = profile_of_campaign(tx, &campaign)?;
-        let routes = super::load_routes(tx, person.id)?;
+        let routes = contact_store::routes(tx, person.id)?;
         if ready_suppressed(tx, &person, &routes)? {
             return Err(Error::new(
                 Kind::Failure,
@@ -178,7 +175,7 @@ pub fn mark_sent(s: &mut Store, lead_id: i64, today: Date) -> Result<LeadView> {
         let person = person_or_err(tx, lead.person_id)?;
         let campaign = campaign_or_err(tx, lead.campaign_id)?;
         let profile = profile_of_campaign(tx, &campaign)?;
-        let routes = super::load_routes(tx, person.id)?;
+        let routes = contact_store::routes(tx, person.id)?;
         let rules = CountryRules::shipped();
         if ready_suppressed(tx, &person, &routes)? {
             return Err(Error::new(
@@ -187,32 +184,35 @@ pub fn mark_sent(s: &mut Store, lead_id: i64, today: Date) -> Result<LeadView> {
                 "This contact is on the do-not-contact list.",
             ));
         }
-        if lead.status == Status::NotReady {
-            let draft = messages::draft(tx, lead.id)?;
-            let text = missing_text(&lead, &person, &routes, draft.is_some(), &rules, &profile)
-                .unwrap_or_else(|| "Finish the missing item first.".into());
+        let draft = messages::draft(tx, lead.id)?;
+        if lead.status == Status::NotReady
+            && let Some(text) =
+                missing_text(&lead, &person, &routes, draft.is_some(), rules, &profile)
+        {
             return Err(Error::new(Kind::Failure, "not_ready", text));
         }
-        if company_busy(tx, profile.id, person.company_id, Some(lead.id))? {
+        if busy_colleague(tx, person.company_id, lead.id)?.is_some() {
             return Err(Error::new(
                 Kind::Failure,
                 "company_busy",
                 "Another lead at this company is already active in this profile.",
             ));
         }
-        let draft = messages::draft(tx, lead.id)?
-            .ok_or_else(|| failure("not_ready", "Draft a message first."))?;
+        if lead.status == Status::NotReady {
+            return Err(failure("not_ready", "Move the lead to Ready first."));
+        }
+        let draft = draft.ok_or_else(|| failure("not_ready", "Draft a message first."))?;
         let kind = message_kind(&lead);
-        let usable = rules::usable_email(&person, &routes, &rules);
+        let usable = rules::usable_email(&person, &routes, rules);
         if kind != MessageKind::Answer
-            && let Some(text) = missing_text(&lead, &person, &routes, true, &rules, &profile)
+            && let Some(text) = missing_text(&lead, &person, &routes, true, rules, &profile)
         {
             return Err(Error::new(Kind::Failure, "not_ready", text));
         }
         let next = rules::mark_sent(&lead, kind, today)?;
         let before = before_state(&lead, Some(&draft))?;
         lead_store::update_lead(tx, &next)?;
-        let footer = message_footer(&person, &rules, &profile, kind, usable);
+        let footer = message_footer(&person, rules, &profile, kind, usable);
         let sent_body = if footer.is_empty() {
             draft.body.clone()
         } else {
@@ -296,8 +296,14 @@ pub fn set_fit(
         next.guess = guess.to_string();
         next.why_person = why_person.to_string();
         let today = crate::today();
+        if fit == Fit::No && is_active(lead.status) {
+            let detail = Detail::Lost {
+                reason: "Not a fit".into(),
+            };
+            next = rules::change(&next, Status::Closed, &detail, None, today)?;
+        }
         let before = before_state(&lead, draft.as_ref())?;
-        lead_store::update_lead(tx, &next)?;
+        save_lead(tx, &lead, &next, today)?;
         refresh_lead(tx, lead.id, today)?;
         record_event_at(
             tx,

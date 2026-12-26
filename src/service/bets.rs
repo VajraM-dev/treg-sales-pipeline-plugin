@@ -97,6 +97,44 @@ pub fn create_bet(s: &mut Store, profile: i64, new: NewBet) -> Result<BetView> {
     })
 }
 
+/// Replaces the details. The budget and state stay.
+pub fn update_bet(s: &mut Store, campaign_id: i64, new: NewBet) -> Result<BetView> {
+    let title = new.title.trim().to_string();
+    if title.is_empty() {
+        return Err(usage("Enter a title for the bet."));
+    }
+    s.write(|tx| {
+        let old = campaign_or_err(tx, campaign_id)?;
+        if profiles::campaign_by_title(tx, old.profile_id, &title)?
+            .is_some_and(|other| other.id != campaign_id)
+        {
+            return Err(usage("A bet with that title already exists."));
+        }
+        let campaign = Campaign {
+            title,
+            segment: new.segment,
+            problem: new.problem,
+            buyer: new.buyer,
+            offer: new.offer,
+            proof: new.proof,
+            countries: new.countries,
+            evidence: new.evidence,
+            ..old
+        };
+        profiles::update_campaign(tx, &campaign)?;
+        record_event(
+            tx,
+            campaign.profile_id,
+            None,
+            None,
+            EventKind::Bet,
+            "Changed a bet.",
+            None,
+        )?;
+        bet_view(tx, &campaign)
+    })
+}
+
 /// Running needs an approved budget.
 pub fn set_bet_state(s: &mut Store, campaign_id: i64, state: CampaignState) -> Result<BetView> {
     s.write(|tx| {

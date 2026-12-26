@@ -226,7 +226,7 @@ fn seed(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
-fn bump_revision(tx: &Transaction) -> Result<()> {
+pub(crate) fn bump_revision(tx: &Transaction) -> Result<()> {
     let changed = tx.execute(
         "UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'revision'",
         [],
@@ -252,11 +252,6 @@ pub fn set_meta(tx: &Transaction, key: &str, value: &str) -> Result<()> {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         params![key, value],
     )?;
-    Ok(())
-}
-
-pub fn delete_meta(tx: &Transaction, key: &str) -> Result<()> {
-    tx.execute("DELETE FROM meta WHERE key = ?1", [key])?;
     Ok(())
 }
 

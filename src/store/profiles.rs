@@ -256,26 +256,6 @@ pub fn insert_opportunity(tx: &Transaction, opportunity: &Opportunity) -> Result
     Ok(tx.last_insert_rowid())
 }
 
-pub fn update_opportunity(tx: &Transaction, opportunity: &Opportunity) -> Result<()> {
-    tx.execute(
-        "UPDATE opportunities SET profile_id = ?1, text = ?2, url = ?3, dated_on = ?4
-         WHERE id = ?5",
-        params![
-            opportunity.profile_id,
-            opportunity.text,
-            opportunity.url,
-            opportunity.dated_on,
-            opportunity.id,
-        ],
-    )?;
-    Ok(())
-}
-
-pub fn delete_opportunity(tx: &Transaction, id: i64) -> Result<()> {
-    tx.execute("DELETE FROM opportunities WHERE id = ?1", [id])?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

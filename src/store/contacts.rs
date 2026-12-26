@@ -1,9 +1,12 @@
 //! Reads and writes companies, signals, people and routes.
 
+use std::collections::HashMap;
+
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::Result;
-use crate::model::{Company, Person, Route, Signal};
+use crate::model::{CheckResult, Company, Person, Route, RouteKind, Signal, SuppressionKind};
+use crate::store::suppression;
 
 const COMPANY_COLUMNS: &str = "id, profile_id, name, domain, industry, size, city, country";
 const SIGNAL_COLUMNS: &str = "id, company_id, fact, label, url, dated_on, checked_on";
@@ -135,9 +138,41 @@ pub fn update_company(tx: &Transaction, company: &Company) -> Result<()> {
     Ok(())
 }
 
-pub fn delete_company(tx: &Transaction, id: i64) -> Result<()> {
-    tx.execute("DELETE FROM companies WHERE id = ?1", [id])?;
-    Ok(())
+/// The company with this domain, or with this name when one side has no domain. Two companies with the
+/// same name and different domains stay separate. A domain that was missing is filled in.
+pub fn match_company(
+    tx: &Transaction,
+    profile_id: i64,
+    name: &str,
+    domain: Option<&str>,
+) -> Result<Option<Company>> {
+    if let Some(domain) = domain
+        && let Some(found) = company_by_domain(tx, profile_id, domain)?
+    {
+        return Ok(Some(found));
+    }
+    if name.trim().is_empty() {
+        return Ok(None);
+    }
+    let found = tx
+        .query_row(
+            &format!(
+                "SELECT {COMPANY_COLUMNS} FROM companies
+                 WHERE profile_id = ?1 AND lower(name) = lower(?2) AND (?3 IS NULL OR domain IS NULL)
+                 ORDER BY id LIMIT 1"
+            ),
+            params![profile_id, name.trim(), domain],
+            read_company,
+        )
+        .optional()?;
+    let Some(mut found) = found else {
+        return Ok(None);
+    };
+    if let Some(domain) = domain {
+        found.domain = Some(domain.to_string());
+        update_company(tx, &found)?;
+    }
+    Ok(Some(found))
 }
 
 pub fn campaign_companies(conn: &Connection, campaign_id: i64) -> Result<Vec<Company>> {
@@ -153,14 +188,6 @@ pub fn campaign_companies(conn: &Connection, campaign_id: i64) -> Result<Vec<Com
 pub fn link_campaign_company(tx: &Transaction, campaign_id: i64, company_id: i64) -> Result<()> {
     tx.execute(
         "INSERT OR IGNORE INTO campaign_companies(campaign_id, company_id) VALUES(?1, ?2)",
-        params![campaign_id, company_id],
-    )?;
-    Ok(())
-}
-
-pub fn unlink_campaign_company(tx: &Transaction, campaign_id: i64, company_id: i64) -> Result<()> {
-    tx.execute(
-        "DELETE FROM campaign_companies WHERE campaign_id = ?1 AND company_id = ?2",
         params![campaign_id, company_id],
     )?;
     Ok(())
@@ -218,11 +245,6 @@ pub fn update_signal(tx: &Transaction, signal: &Signal) -> Result<()> {
     Ok(())
 }
 
-pub fn delete_signal(tx: &Transaction, id: i64) -> Result<()> {
-    tx.execute("DELETE FROM signals WHERE id = ?1", [id])?;
-    Ok(())
-}
-
 pub fn people(conn: &Connection, profile_id: i64) -> Result<Vec<Person>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {PERSON_COLUMNS} FROM people WHERE profile_id = ?1 ORDER BY name, id"
@@ -231,11 +253,9 @@ pub fn people(conn: &Connection, profile_id: i64) -> Result<Vec<Person>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-pub fn people_in_company(conn: &Connection, company_id: i64) -> Result<Vec<Person>> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT {PERSON_COLUMNS} FROM people WHERE company_id = ?1 ORDER BY name, id"
-    ))?;
-    let rows = stmt.query_map([company_id], read_person)?;
+pub fn people_in_company(conn: &Connection, company_id: i64) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare("SELECT id FROM people WHERE company_id = ?1 ORDER BY id")?;
+    let rows = stmt.query_map([company_id], |r| r.get(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -265,26 +285,27 @@ pub fn person_by_email(conn: &Connection, profile_id: i64, value: &str) -> Resul
     }
 }
 
-pub fn person_by_name_and_company(
-    conn: &Connection,
-    profile_id: i64,
-    name: &str,
-    company_name: &str,
-) -> Result<Option<Person>> {
-    let id: Option<i64> = conn
+/// Everyone who has this address, in every profile.
+pub fn people_with_email(conn: &Connection, value: &str) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT person_id FROM routes
+         WHERE kind = 'email' AND lower(value) = lower(?1) ORDER BY person_id",
+    )?;
+    let rows = stmt.query_map([value.trim()], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn person_in_company(conn: &Connection, company_id: i64, name: &str) -> Result<Option<Person>> {
+    Ok(conn
         .query_row(
-            "SELECT p.id FROM people p LEFT JOIN companies c ON c.id = p.company_id
-             WHERE p.profile_id = ?1 AND lower(p.name) = lower(?2)
-               AND lower(COALESCE(c.name, '')) = lower(?3)
-             ORDER BY p.id LIMIT 1",
-            params![profile_id, name, company_name],
-            |r| r.get(0),
+            &format!(
+                "SELECT {PERSON_COLUMNS} FROM people
+                 WHERE company_id = ?1 AND lower(name) = lower(?2) ORDER BY id LIMIT 1"
+            ),
+            params![company_id, name],
+            read_person,
         )
-        .optional()?;
-    match id {
-        Some(id) => person(conn, id),
-        None => Ok(None),
-    }
+        .optional()?)
 }
 
 pub fn insert_person(tx: &Transaction, person: &Person) -> Result<i64> {
@@ -340,6 +361,20 @@ pub fn routes(conn: &Connection, person_id: i64) -> Result<Vec<Route>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// The routes of everyone in a profile, by person.
+pub fn routes_by_person(conn: &Connection, profile_id: i64) -> Result<HashMap<i64, Vec<Route>>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {ROUTE_COLUMNS} FROM routes
+         WHERE person_id IN (SELECT id FROM people WHERE profile_id = ?1) ORDER BY id"
+    ))?;
+    let mut by_person: HashMap<i64, Vec<Route>> = HashMap::new();
+    for route in stmt.query_map([profile_id], read_route)? {
+        let route = route?;
+        by_person.entry(route.person_id).or_default().push(route);
+    }
+    Ok(by_person)
+}
+
 pub fn route(conn: &Connection, id: i64) -> Result<Option<Route>> {
     Ok(conn
         .query_row(
@@ -350,6 +385,17 @@ pub fn route(conn: &Connection, id: i64) -> Result<Option<Route>> {
         .optional()?)
 }
 
+/// An address that bounced stays invalid, whatever a later check says.
+fn checked_result(tx: &Transaction, route: &Route) -> Result<CheckResult> {
+    let bounced = route.kind == RouteKind::Email
+        && suppression::kind(tx, &[&route.value])? == Some(SuppressionKind::Bounce);
+    Ok(if bounced {
+        CheckResult::Invalid
+    } else {
+        route.result
+    })
+}
+
 pub fn insert_route(tx: &Transaction, route: &Route) -> Result<i64> {
     tx.execute(
         "INSERT INTO routes(person_id, kind, value, result, checked_on,
@@ -358,7 +404,7 @@ pub fn insert_route(tx: &Transaction, route: &Route) -> Result<i64> {
             route.person_id,
             route.kind,
             route.value,
-            route.result,
+            checked_result(tx, route)?,
             route.checked_on,
             route.consent_source,
             route.consent_on,
@@ -375,7 +421,7 @@ pub fn update_route(tx: &Transaction, route: &Route) -> Result<()> {
             route.person_id,
             route.kind,
             route.value,
-            route.result,
+            checked_result(tx, route)?,
             route.checked_on,
             route.consent_source,
             route.consent_on,
@@ -385,17 +431,10 @@ pub fn update_route(tx: &Transaction, route: &Route) -> Result<()> {
     Ok(())
 }
 
-pub fn delete_route(tx: &Transaction, id: i64) -> Result<()> {
-    tx.execute("DELETE FROM routes WHERE id = ?1", [id])?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{
-        Campaign, CampaignKind, CampaignState, CheckResult, Profile, ProfileKind, RouteKind,
-    };
+    use crate::model::{Campaign, CampaignKind, CampaignState, Profile, ProfileKind};
     use crate::store::Store;
     use crate::store::profiles::{insert_campaign, insert_profile};
     use jiff::Timestamp;

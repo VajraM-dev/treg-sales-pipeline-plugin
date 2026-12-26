@@ -1,12 +1,16 @@
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Transaction, params};
 use serde_json::Value;
 
 use crate::Result;
 use crate::error::{Error, Kind};
-use crate::model::{Event, EventKind};
+use crate::model::{Detail, Event, EventKind, Person, Status};
+use crate::rules;
 use crate::store::{Store, contacts as contact_store, leads as lead_store, messages};
 
-use super::{Before, ready_suppressed};
+use super::{
+    Before, busy_colleague, is_active, lead_or_err, log_move, person_or_err, ready_suppressed,
+    save_lead,
+};
 
 /// What a person did that cannot be reversed. `None` for changes the program made by itself.
 fn locked_what(event: &Event) -> Option<&'static str> {
@@ -14,8 +18,8 @@ fn locked_what(event: &Event) -> Option<&'static str> {
         EventKind::OptOut => Some("an opt-out"),
         EventKind::OptOutCorrected => Some("a corrected opt-out"),
         EventKind::Budget => Some("a budget approval"),
-        EventKind::Bet => Some("adding, starting or stopping a bet"),
-        EventKind::Note if event.text.starts_with("Email bounced:") => Some("a bounced address"),
+        EventKind::Bet => Some("adding or changing a bet"),
+        EventKind::Note if event.text.starts_with(super::BOUNCED) => Some("a bounced address"),
         EventKind::Note if event.text == "Deleted a contact." => Some("a deletion"),
         _ => None,
     }
@@ -87,6 +91,28 @@ fn undo_what(conn: &Connection, event: &Event, before: Option<&Before>) -> Resul
     Ok(with_who(&what, &who))
 }
 
+/// Closing a lead can make a colleague Ready. The colleague waits again when that is undone.
+fn take_company_back(tx: &Transaction, person: &Person, lead_id: i64) -> Result<()> {
+    let today = crate::today();
+    if let Some(company_id) = person.company_id {
+        for other in lead_store::leads_at_company(tx, company_id)? {
+            if other.status == Status::Ready && other.id != lead_id {
+                let next = rules::change(&other, Status::NotReady, &Detail::None, None, today)?;
+                lead_store::update_lead(tx, &next)?;
+                log_move(tx, &other, today)?;
+            }
+        }
+    }
+    if busy_colleague(tx, person.company_id, lead_id)?.is_some() {
+        return Err(Error::new(
+            Kind::Failure,
+            "company_busy",
+            "Another lead at this company is already active in this profile.",
+        ));
+    }
+    Ok(())
+}
+
 /// Reverses the newest thing a person did in this profile and says what it was.
 pub fn undo(s: &mut Store, profile: i64) -> Result<String> {
     s.write(|tx| {
@@ -118,16 +144,19 @@ pub fn undo(s: &mut Store, profile: i64) -> Result<String> {
             .or_else(|| before.message.as_ref().map(|message| message.lead_id));
         if let Some(lead) = &before.lead {
             // An opt-out in another profile also closes this lead, so it must not come back.
-            if let Some(person) = contact_store::person(tx, lead.person_id)? {
-                let routes = contact_store::routes(tx, person.id)?;
-                if ready_suppressed(tx, &person, &routes)? {
-                    return Err(refuse(&with_who(
-                        "for someone on the do-not-contact list",
-                        &person.name,
-                    )));
-                }
+            let person = person_or_err(tx, lead.person_id)?;
+            let routes = contact_store::routes(tx, person.id)?;
+            if ready_suppressed(tx, &person, &routes)? {
+                return Err(refuse(&with_who(
+                    "for someone on the do-not-contact list",
+                    &person.name,
+                )));
             }
-            lead_store::update_lead(tx, lead)?;
+            let current = lead_or_err(tx, lead.id)?;
+            if is_active(lead.status) && !is_active(current.status) {
+                take_company_back(tx, &person, lead.id)?;
+            }
+            save_lead(tx, &current, lead, crate::today())?;
         }
         match &before.message {
             Some(message) => {

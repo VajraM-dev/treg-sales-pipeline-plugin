@@ -13,6 +13,11 @@ pub mod web;
 
 pub use error::{Error, Kind, Result};
 
+/// Lowercase hex.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// The local date. `PIPELINE_TODAY` overrides it in debug builds and tests only.
 pub fn today() -> jiff::civil::Date {
     if cfg!(debug_assertions)

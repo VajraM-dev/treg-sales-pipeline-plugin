@@ -122,6 +122,25 @@ pub fn choose(heading: &str, items: &[Item]) -> Result<Option<usize>> {
     }
 }
 
+fn is_press(event: &Event) -> bool {
+    matches!(event, Event::Key(key) if key.kind == KeyEventKind::Press)
+}
+
+/// Keeps what was printed on the screen until a key is pressed, because the menu covers it.
+pub fn pause() -> Result<()> {
+    println!("\nPress any key to go back to the menu.");
+    terminal::enable_raw_mode()?;
+    let pressed = loop {
+        match event::read() {
+            Ok(event) if !is_press(&event) => {}
+            other => break other,
+        }
+    };
+    terminal::disable_raw_mode()?;
+    pressed?;
+    Ok(())
+}
+
 fn draw(heading: &str, items: &[Item], selected: usize) -> io::Result<()> {
     let width = match terminal::size() {
         Ok((w, _)) => usize::from(w).max(1),
@@ -171,6 +190,17 @@ mod tests {
 
     fn press(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn only_a_key_press_ends_a_pause() {
+        let released = KeyEvent {
+            kind: KeyEventKind::Release,
+            ..press(KeyCode::Enter)
+        };
+        assert!(is_press(&Event::Key(press(KeyCode::Enter))));
+        assert!(!is_press(&Event::Key(released)));
+        assert!(!is_press(&Event::Resize(80, 24)));
     }
 
     #[test]

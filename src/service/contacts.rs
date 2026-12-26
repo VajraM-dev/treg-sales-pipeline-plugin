@@ -1,18 +1,19 @@
+use std::collections::{BTreeSet, HashMap};
+
 use jiff::civil::Date;
-use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use crate::Result;
 use crate::error::{Error, Kind};
 use crate::model::*;
-use crate::rules;
+use crate::rules::{self, CountryRules};
 use crate::store::{Store, contacts as contact_store, leads as lead_store, suppression};
 
 use super::{
-    active_opt_out, affected_person_ids, company_blocked, matching_opted_out_person,
-    matching_person_exists, not_found, opt_out_person, person_or_err, profile_or_err,
-    ready_suppressed, record_event_at, refresh_lead_logged, timestamp_for_date, usage,
-    view_contact, view_lead,
+    BOUNCED, Blocked, RowData, affected_person_ids, copies_of, free_company, is_active, log_move,
+    not_found, opt_out_person_except, person_or_err, profile_or_err, ready_suppressed,
+    record_event_at, refresh_lead_logged, remove_opt_out, same_people, save_lead,
+    timestamp_for_date, usage, view_contact, view_lead,
 };
 
 /// 50 people per page, counted from 1.
@@ -26,27 +27,28 @@ pub fn contacts(
     let conn = s.read();
     profile_or_err(conn, profile)?;
     let people = contact_store::people(conn, profile)?;
-    let companies = contact_store::companies(conn, profile)?;
-    let all_leads = lead_store::leads(conn, profile)?;
-    let mut rows = Vec::new();
-    let mut emails: std::collections::BTreeMap<i64, Vec<String>> =
-        std::collections::BTreeMap::new();
+    let companies: HashMap<i64, Company> = contact_store::companies(conn, profile)?
+        .into_iter()
+        .map(|company| (company.id, company))
+        .collect();
+    let routes = contact_store::routes_by_person(conn, profile)?;
+    let mut leads: HashMap<i64, Vec<Lead>> = HashMap::new();
+    for lead in lead_store::leads(conn, profile)? {
+        leads.entry(lead.person_id).or_default().push(lead);
+    }
+    fn of<T>(map: &HashMap<i64, Vec<T>>, id: i64) -> &[T] {
+        map.get(&id).map_or(&[], Vec::as_slice)
+    }
+    let data = RowData::load(conn, profile)?;
+    let mut rows = Vec::with_capacity(people.len());
     for person in &people {
-        let company = person
-            .company_id
-            .and_then(|id| companies.iter().find(|company| company.id == id));
-        let person_leads: Vec<Lead> = all_leads
-            .iter()
-            .filter(|lead| lead.person_id == person.id)
-            .cloned()
-            .collect();
-        let person_emails: Vec<String> = contact_store::routes(conn, person.id)?
-            .into_iter()
-            .filter(|route| route.kind == RouteKind::Email)
-            .map(|route| route.value)
-            .collect();
-        emails.insert(person.id, person_emails);
-        rows.push(super::contact_row(conn, person, company, &person_leads)?);
+        let company = person.company_id.and_then(|id| companies.get(&id));
+        rows.push(data.row(
+            person,
+            company,
+            of(&leads, person.id),
+            of(&routes, person.id),
+        )?);
     }
     let total = rows.len() as u32;
     let needle = query.trim().to_lowercase();
@@ -74,9 +76,9 @@ pub fn contacts(
                 || hit(&row.city)
                 || hit(&row.country)
                 || row.bets.iter().any(|bet| hit(bet))
-                || emails
-                    .get(&row.person_id)
-                    .is_some_and(|list| list.iter().any(|email| hit(email)))
+                || of(&routes, row.person_id)
+                    .iter()
+                    .any(|route| route.kind == RouteKind::Email && hit(&route.value))
         })
         .collect();
     let matching = filtered.len() as u32;
@@ -121,58 +123,42 @@ pub fn add_contact(s: &mut Store, profile: i64, new: NewContact) -> Result<Conta
             }
             None => None,
         };
-        let mut check_values: Vec<String> = Vec::new();
-        for route in &new.routes {
-            if route.kind == RouteKind::Email && !route.value.trim().is_empty() {
-                check_values.push(route.value.trim().to_string());
-                if let Some((_, host)) = route.value.trim().split_once('@')
-                    && let Ok(domain) = rules::normalize_domain(host)
-                    && !rules::is_shared_domain(&domain)
-                {
-                    check_values.push(domain);
-                }
-            }
-        }
-        if let Some(domain) = &new_domain {
-            check_values.push(domain.clone());
-        }
-        let refs: Vec<&str> = check_values.iter().map(String::as_str).collect();
-        let direct_hit = !refs.is_empty() && suppression::hit(tx, &refs)?;
+        let emails: Vec<&str> = new
+            .routes
+            .iter()
+            .filter(|route| route.kind == RouteKind::Email)
+            .map(|route| route.value.trim())
+            .filter(|value| !value.is_empty())
+            .collect();
         let company_name = company_known_name(&new.company);
         let company_name = (!company_name.is_empty()).then_some(company_name);
-        let company_hit = company_blocked(tx, company_name, new_domain.as_deref())?;
-        let opted_out_match =
-            matching_opted_out_person(tx, &new.name, company_name, new_domain.as_deref())?;
         let mut existing_person: Option<Person> = None;
-        for route in &new.routes {
-            if route.kind == RouteKind::Email
-                && !route.value.trim().is_empty()
-                && let Some(found) =
-                    contact_store::person_by_email(tx, profile, route.value.trim())?
-            {
-                existing_person = Some(found);
+        for email in &emails {
+            existing_person = contact_store::person_by_email(tx, profile, email)?;
+            if existing_person.is_some() {
                 break;
             }
         }
-        let existing_opt_out = match &existing_person {
-            Some(person) => active_opt_out(tx, person.id)?,
-            None => false,
-        };
-        if direct_hit || company_hit || opted_out_match || existing_opt_out {
+        let blocked = Blocked::load(tx)?;
+        let mut stopped = blocked.company(company_name, new_domain.as_deref())?
+            || blocked.same_person(&new.name, company_name, new_domain.as_deref())
+            || existing_person
+                .as_ref()
+                .is_some_and(|person| blocked.opted_out(person.id));
+        for email in &emails {
+            stopped = stopped || blocked.address(email)?;
+        }
+        if stopped {
             let error = Error::new(
                 Kind::Failure,
                 "do_not_contact",
                 "This contact is on the do-not-contact list.",
             );
-            let recognised = opted_out_match
-                || existing_opt_out
-                || existing_person.is_some()
-                || matching_person_exists(tx, &new.name, company_name, new_domain.as_deref())?;
+            let recognised = existing_person.is_some()
+                || !same_people(tx, &new.name, company_name, new_domain.as_deref())?.is_empty();
             if recognised {
-                for route in &new.routes {
-                    if route.kind == RouteKind::Email && !route.value.trim().is_empty() {
-                        suppression::add(tx, route.value.trim(), "optout")?;
-                    }
+                for email in &emails {
+                    suppression::add(tx, email, "optout")?;
                 }
                 return Ok(Err(error));
             }
@@ -181,24 +167,23 @@ pub fn add_contact(s: &mut Store, profile: i64, new: NewContact) -> Result<Conta
 
         let company_id = resolve_company(tx, profile, &new, new_domain.as_deref())?;
 
-        if existing_person.is_none() && company_id.is_some() {
-            let company_name = match company_id {
-                Some(id) => contact_store::company(tx, id)?
-                    .map(|company| company.name)
-                    .unwrap_or_default(),
-                None => String::new(),
-            };
-            let lookup_name = if company_known_name(&new.company).is_empty() {
-                company_name.as_str()
-            } else {
-                company_known_name(&new.company)
-            };
-            existing_person = contact_store::person_by_name_and_company(
-                tx,
-                profile,
-                new.name.trim(),
-                lookup_name,
-            )?;
+        if existing_person.is_none()
+            && let Some(company_id) = company_id
+        {
+            existing_person = contact_store::person_in_company(tx, company_id, new.name.trim())?;
+        }
+        if existing_person.is_none() && !emails.is_empty() {
+            let mut bounced = true;
+            for email in &emails {
+                bounced = bounced && suppression::kind(tx, &[email])?.is_some();
+            }
+            if bounced {
+                return Err(Error::new(
+                    Kind::Failure,
+                    "do_not_contact",
+                    "This email address bounced. Add another address.",
+                ));
+            }
         }
         let (person_id, existed) = match existing_person {
             Some(mut person) => {
@@ -359,10 +344,8 @@ pub fn add_contact(s: &mut Store, profile: i64, new: NewContact) -> Result<Conta
             )?;
         }
         let today = crate::today();
-        for lead in lead_store::leads(tx, profile)? {
-            if lead.person_id == person_id {
-                refresh_lead_logged(tx, lead.id, today)?;
-            }
+        for lead in lead_store::leads_for_person(tx, person_id)? {
+            refresh_lead_logged(tx, lead.id, today)?;
         }
         Ok(Ok(view_contact(tx, person_id)?))
     })?
@@ -382,90 +365,46 @@ fn resolve_company(
     new: &NewContact,
     domain: Option<&str>,
 ) -> Result<Option<i64>> {
-    let company_name = company_known_name(&new.company);
-    if let Some(domain) = domain {
-        if rules::is_shared_domain(domain) {
-            return Ok(None);
-        }
-        if let Some(mut existing) = contact_store::company_by_domain(tx, profile, domain)? {
-            let incoming_name = company_name;
-            if !incoming_name.is_empty()
-                && (existing.name.trim().is_empty() || !incoming_name.eq_ignore_ascii_case(domain))
-            {
-                existing.name = incoming_name.to_string();
-            }
-            if !new.industry.trim().is_empty() {
-                existing.industry = new.industry.clone();
-            }
-            if !new.size.trim().is_empty() {
-                existing.size = new.size.clone();
-            }
-            if existing.city.trim().is_empty() && !new.city.trim().is_empty() {
-                existing.city = new.city.clone();
-            }
-            if existing.country.trim().is_empty() && !new.country.trim().is_empty() {
-                existing.country = new.country.clone();
-            }
-            contact_store::update_company(tx, &existing)?;
-            return Ok(Some(existing.id));
-        }
-        let name = if company_name.is_empty() {
-            domain.to_string()
-        } else {
-            company_name.to_string()
-        };
+    let name = company_known_name(&new.company);
+    if name.is_empty() && domain.is_none() {
+        return Ok(None);
+    }
+    let Some(mut existing) = contact_store::match_company(tx, profile, name, domain)? else {
         let company = Company {
             id: 0,
             profile_id: profile,
-            name,
-            domain: Some(domain.to_string()),
+            name: match domain {
+                Some(domain) if name.is_empty() => domain.to_string(),
+                _ => name.to_string(),
+            },
+            domain: domain.map(str::to_string),
             industry: new.industry.clone(),
             size: new.size.clone(),
             city: new.city.clone(),
             country: new.country.clone(),
         };
         return Ok(Some(contact_store::insert_company(tx, &company)?));
-    }
-    if company_name.is_empty() {
-        return Ok(None);
-    }
-    let existing_id: Option<i64> = tx
-        .query_row(
-            "SELECT id FROM companies WHERE profile_id = ?1 AND lower(name) = lower(?2)
-             ORDER BY id LIMIT 1",
-            params![profile, company_name],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if let Some(id) = existing_id {
-        if let Some(mut existing) = contact_store::company(tx, id)? {
-            if !new.industry.trim().is_empty() {
-                existing.industry = new.industry.clone();
-            }
-            if !new.size.trim().is_empty() {
-                existing.size = new.size.clone();
-            }
-            if existing.city.trim().is_empty() && !new.city.trim().is_empty() {
-                existing.city = new.city.clone();
-            }
-            if existing.country.trim().is_empty() && !new.country.trim().is_empty() {
-                existing.country = new.country.clone();
-            }
-            contact_store::update_company(tx, &existing)?;
-        }
-        return Ok(Some(id));
-    }
-    let company = Company {
-        id: 0,
-        profile_id: profile,
-        name: company_name.to_string(),
-        domain: None,
-        industry: new.industry.clone(),
-        size: new.size.clone(),
-        city: new.city.clone(),
-        country: new.country.clone(),
     };
-    Ok(Some(contact_store::insert_company(tx, &company)?))
+    if let Some(domain) = domain
+        && !name.is_empty()
+        && (existing.name.trim().is_empty() || !name.eq_ignore_ascii_case(domain))
+    {
+        existing.name = name.to_string();
+    }
+    if !new.industry.trim().is_empty() {
+        existing.industry = new.industry.clone();
+    }
+    if !new.size.trim().is_empty() {
+        existing.size = new.size.clone();
+    }
+    if existing.city.trim().is_empty() && !new.city.trim().is_empty() {
+        existing.city = new.city.clone();
+    }
+    if existing.country.trim().is_empty() && !new.country.trim().is_empty() {
+        existing.country = new.country.clone();
+    }
+    contact_store::update_company(tx, &existing)?;
+    Ok(Some(existing.id))
 }
 
 pub fn use_in_bet(
@@ -536,12 +475,12 @@ pub fn use_in_bet(
 pub fn opt_out(s: &mut Store, person_id: i64, today: Date) -> Result<()> {
     s.write(|tx| {
         let person = person_or_err(tx, person_id)?;
-        opt_out_person(tx, &person, today)
+        opt_out_person_except(tx, &person, today, None)
     })
 }
 
-/// Blocks one of this person's addresses, but not their company, and marks it invalid. An active lead
-/// with no other usable route becomes Not ready. Saved in the history and cannot be undone.
+/// Marks one of this person's addresses as dead in every profile, but does not block the person or their
+/// company. An active lead with no other usable address becomes Not ready. Saved in the history and cannot be undone.
 pub fn mark_bounced(s: &mut Store, person_id: i64, email: &str, today: Date) -> Result<()> {
     s.write(|tx| {
         let person = person_or_err(tx, person_id)?;
@@ -554,10 +493,6 @@ pub fn mark_bounced(s: &mut Store, person_id: i64, email: &str, today: Date) -> 
             .cloned()
             .ok_or_else(|| usage("That email address does not belong to this person."))?;
         suppression::add(tx, &target.value, "bounce")?;
-        let mut updated = target.clone();
-        updated.result = CheckResult::Invalid;
-        updated.checked_on = Some(today);
-        contact_store::update_route(tx, &updated)?;
         record_event_at(
             tx,
             timestamp_for_date(today),
@@ -565,20 +500,38 @@ pub fn mark_bounced(s: &mut Store, person_id: i64, email: &str, today: Date) -> 
             Some(person.id),
             None,
             EventKind::Note,
-            &format!("Email bounced: {}", target.value),
+            &format!("{BOUNCED}{}", target.value),
             None,
         )?;
         let today = crate::today();
-        for lead in lead_store::leads(tx, person.profile_id)? {
-            if lead.person_id == person.id {
-                refresh_lead_logged(tx, lead.id, today)?;
+        let rules = CountryRules::shipped();
+        for owner in contact_store::people_with_email(tx, &target.value)? {
+            let mut routes = contact_store::routes(tx, owner)?;
+            for route in &mut routes {
+                if route.kind == RouteKind::Email && route.value.eq_ignore_ascii_case(&target.value)
+                {
+                    route.result = CheckResult::Invalid;
+                    route.checked_on = Some(today);
+                    contact_store::update_route(tx, route)?;
+                }
+            }
+            let usable = rules::usable_email(&person_or_err(tx, owner)?, &routes, rules).is_some();
+            for lead in lead_store::leads_for_person(tx, owner)? {
+                if is_active(lead.status) && lead.status != Status::Ready && !usable {
+                    let next = rules::change(&lead, Status::NotReady, &Detail::None, None, today)?;
+                    save_lead(tx, &lead, &next, today)?;
+                    log_move(tx, &lead, today)?;
+                } else {
+                    refresh_lead_logged(tx, lead.id, today)?;
+                }
             }
         }
         Ok(())
     })
 }
 
-/// `via` records how the person approved it: the terminal, or their own words.
+/// Works from any profile's record of the person. `via` records how the person approved it: the
+/// terminal, or their own words.
 pub fn correct_opt_out(s: &mut Store, person_id: i64, reason: &str, via: &str) -> Result<()> {
     if reason.trim().is_empty() {
         return Err(usage("Give the reason for the correction."));
@@ -592,25 +545,34 @@ pub fn correct_opt_out(s: &mut Store, person_id: i64, reason: &str, via: &str) -
     }
     s.write(|tx| {
         let person = person_or_err(tx, person_id)?;
-        let affected = affected_person_ids(tx, &person)?;
-        super::remove_suppressions(tx, &person)?;
+        let mut copies = Vec::new();
+        let mut affected = BTreeSet::new();
+        for id in copies_of(tx, &person)? {
+            let copy = person_or_err(tx, id)?;
+            affected.extend(affected_person_ids(tx, &copy)?);
+            copies.push(copy);
+        }
+        let blocked = Blocked::load(tx)?;
+        remove_opt_out(tx, &copies)?;
         let today = crate::today();
         let text = format!("{reason} ({via})");
-        record_event_at(
-            tx,
-            timestamp_for_date(today),
-            person.profile_id,
-            Some(person.id),
-            None,
-            EventKind::OptOutCorrected,
-            &text,
-            None,
-        )?;
-        for profile in crate::store::profiles::profiles(tx)? {
-            for lead in lead_store::leads(tx, profile.id)? {
-                if affected.contains(&lead.person_id) {
-                    refresh_lead_logged(tx, lead.id, today)?;
-                }
+        for copy in copies {
+            if copy.id == person_id || blocked.opted_out(copy.id) {
+                record_event_at(
+                    tx,
+                    timestamp_for_date(today),
+                    copy.profile_id,
+                    Some(copy.id),
+                    None,
+                    EventKind::OptOutCorrected,
+                    &text,
+                    None,
+                )?;
+            }
+        }
+        for id in affected {
+            for lead in lead_store::leads_for_person(tx, id)? {
+                refresh_lead_logged(tx, lead.id, today)?;
             }
         }
         Ok(())
@@ -667,7 +629,7 @@ pub fn delete_person_report(s: &mut Store, person_id: i64) -> Result<DeleteRepor
             "Deleted a contact.",
             None,
         )?;
-        Ok(())
+        free_company(tx, person.company_id, None, crate::today())
     })?;
     s.read().execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
     let (removed, left) = match s.folder() {

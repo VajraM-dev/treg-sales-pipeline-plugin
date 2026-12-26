@@ -117,36 +117,32 @@ const SHARED_MAILBOXES: &[&str] = &[
     "welcome",
 ];
 
-/// The registrable domain in lowercase, from a domain or web address.
-pub fn normalize_domain(input: &str) -> Result<String> {
-    let bad = || Error::new(Kind::Usage, "usage", "Enter a valid web domain.");
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return Err(bad());
-    }
-    let without_scheme = match trimmed.split_once("://") {
-        Some((_, rest)) => rest,
-        None => trimmed,
-    };
-    let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or("");
+/// The host of a web address in lowercase, without its port. Empty when there is none.
+pub fn url_host(url: &str) -> String {
+    let trimmed = url.trim();
+    let after_scheme = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
     let host_port = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
     let host = match host_port.rsplit_once(':') {
         Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => host,
-        Some((_, _)) if host_port.contains(':') && !host_port.starts_with('[') => host_port,
         _ => host_port,
     };
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host.trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+/// The registrable domain in lowercase, from a domain or web address.
+pub fn normalize_domain(input: &str) -> Result<String> {
+    let bad = || Error::new(Kind::Usage, "usage", "Enter a valid web domain.");
+    let host = url_host(input);
     if host.is_empty()
         || host.starts_with('.')
         || host.ends_with('.')
         || host.contains("..")
         || host.parse::<std::net::IpAddr>().is_ok()
-        || host
-            .trim_matches(['[', ']'])
-            .parse::<std::net::IpAddr>()
-            .is_ok()
         || host
             .split('.')
             .all(|label| !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit()))
@@ -157,6 +153,13 @@ pub fn normalize_domain(input: &str) -> Result<String> {
         return Err(bad());
     }
     psl::domain_str(&host).map(str::to_owned).ok_or_else(bad)
+}
+
+/// The company domain in an email address. `None` for free mail and shared platforms.
+pub fn email_domain(email: &str) -> Option<String> {
+    let (_, host) = email.trim().rsplit_once('@')?;
+    let domain = normalize_domain(host).unwrap_or_else(|_| host.to_lowercase());
+    (!domain.is_empty() && !is_shared_domain(&domain)).then_some(domain)
 }
 
 /// True for a person's own mailbox, false for shared mailboxes such as `info@`.
