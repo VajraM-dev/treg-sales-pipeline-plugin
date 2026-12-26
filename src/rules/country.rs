@@ -54,6 +54,24 @@ impl CountryRules {
     /// `named` is true for a person's own address and false for one like `info@`.
     /// A country that is not listed is `Unknown`.
     pub fn email(&self, country: &str, named: bool) -> Permission {
-        todo!()
+        let address = if named {
+            AddressKind::Named
+        } else {
+            AddressKind::Generic
+        };
+        let Some(rule) = self
+            .rules
+            .iter()
+            .find(|rule| rule.country.eq_ignore_ascii_case(country) && rule.address == address)
+        else {
+            return Permission::Unknown;
+        };
+        match rule.result {
+            CountryResult::Allowed => Permission::Allowed {
+                lines: rule.lines.clone(),
+            },
+            CountryResult::ConsentNeeded => Permission::ConsentNeeded,
+            CountryResult::Unknown => Permission::Unknown,
+        }
     }
 }
