@@ -252,18 +252,24 @@ test('search and filters', async ({ page, app }) => {
 
 test('a slow, older answer does not replace newer search results', async ({ page, app }) => {
   let release;
+  let asked;
+  let answered;
   const held = new Promise(done => { release = done; });
+  const first = new Promise(done => { asked = done; });
+  const late = new Promise(done => { answered = done; });
   await page.route(url => url.pathname === '/api/contacts' && !url.searchParams.get('q'), async route => {
+    asked();
     await held;
-    await route.continue();
+    await route.fulfill({ response: await route.fetch() });
+    answered();
   });
   await open(page, app);
   await nav(page, 'Contacts');
+  await first;
   await page.getByLabel('Search contacts').fill('kestrel');
   await expect(page.locator('#ct tr')).toHaveText(/Owen Achterberg/);
-  const late = page.waitForResponse(r => new URL(r.url()).searchParams.get('q') === '');
   release();
-  await (await late).finished();
+  await late;
   await page.evaluate(() => new Promise(done => setTimeout(done, 1000)));
   expect(await page.locator('#ct tr').count()).toBe(1);
 });
