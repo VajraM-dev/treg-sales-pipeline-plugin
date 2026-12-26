@@ -1,13 +1,238 @@
 use jiff::civil::Date;
 
 use crate::Result;
-use crate::model::{BoardView, TodayView};
-use crate::store::Store;
+use crate::model::*;
+use crate::rules;
+use crate::store::{Store, contacts as contact_store, leads as lead_store};
+
+use super::{profile_or_err, record_event_at, timestamp_for_date, view_lead_for};
 
 pub fn today(s: &mut Store, profile: i64, today: Date) -> Result<TodayView> {
-    todo!()
+    let needs_sweep = {
+        let conn = s.read();
+        profile_or_err(conn, profile)?;
+        lead_store::leads(conn, profile)?
+            .iter()
+            .any(|lead| rules::sweep(lead, today).is_some())
+    };
+    if needs_sweep {
+        s.write(|tx| {
+            for lead in lead_store::leads(tx, profile)? {
+                if let Some(next) = rules::sweep(&lead, today) {
+                    let text = if next.status == Status::Closed {
+                        next.close_reason
+                            .clone()
+                            .unwrap_or_else(|| "No response".into())
+                    } else {
+                        "Back from snooze".into()
+                    };
+                    lead_store::update_lead(tx, &next)?;
+                    record_event_at(
+                        tx,
+                        timestamp_for_date(today),
+                        profile,
+                        Some(lead.person_id),
+                        Some(lead.id),
+                        EventKind::Status,
+                        &text,
+                        None,
+                    )?;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    let conn = s.read();
+    let profile_row = profile_or_err(conn, profile)?;
+    let mut replies = Vec::new();
+    let mut followups = Vec::new();
+    let mut ready = Vec::new();
+    for lead in lead_store::leads(conn, profile)? {
+        if lead.skip_until.is_some_and(|until| until > today) {
+            continue;
+        }
+        match lead.status {
+            Status::Replied => replies.push(lead),
+            Status::Waiting if lead.due_on.is_some_and(|due| due <= today) => {
+                followups.push(lead);
+            }
+            Status::Ready => ready.push(lead),
+            _ => {}
+        }
+    }
+    replies.sort_by_key(|lead| lead.id);
+    followups.sort_by(|a, b| a.due_on.cmp(&b.due_on).then(a.id.cmp(&b.id)));
+    let mut ready_scored = Vec::new();
+    for lead in ready {
+        let person = contact_store::person(conn, lead.person_id)?;
+        let signals = match person.and_then(|p| p.company_id) {
+            Some(company_id) => contact_store::signals(conn, company_id)?,
+            None => Vec::new(),
+        };
+        let reason_now = rules::has_reason_now(&signals, today);
+        let newest = signals.first().map(|signal| signal.dated_on);
+        let fit_rank = match lead.fit {
+            Fit::Yes => 0u8,
+            Fit::Maybe => 1,
+            Fit::No => 2,
+        };
+        ready_scored.push((lead, reason_now, fit_rank, newest));
+    }
+    ready_scored.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then(a.2.cmp(&b.2))
+            .then_with(|| b.3.cmp(&a.3))
+            .then_with(|| a.0.id.cmp(&b.0.id))
+    });
+    let limit = profile_row.weekly_target.div_ceil(5) as usize;
+    ready_scored.truncate(limit);
+    let mut reply_views = Vec::new();
+    for lead in &replies {
+        reply_views.push(view_lead_for(conn, lead, today)?);
+    }
+    let mut followup_views = Vec::new();
+    for lead in &followups {
+        followup_views.push(view_lead_for(conn, lead, today)?);
+    }
+    let mut first_views = Vec::new();
+    for (lead, _, _, _) in &ready_scored {
+        first_views.push(view_lead_for(conn, lead, today)?);
+    }
+    Ok(TodayView {
+        date: today,
+        replies: reply_views,
+        followups: followup_views,
+        first_messages: first_views,
+    })
 }
 
 pub fn board(s: &mut Store, profile: i64) -> Result<BoardView> {
-    todo!()
+    let conn = s.read();
+    profile_or_err(conn, profile)?;
+    let today = crate::today();
+    let mut cards = Vec::new();
+    for lead in lead_store::leads(conn, profile)? {
+        let view = view_lead_for(conn, &lead, today)?;
+        cards.push(CardView {
+            lead_id: view.lead_id,
+            person_id: view.person_id,
+            name: view.name,
+            company: view.company,
+            city: view.city,
+            bet: view.bet,
+            status: view.status,
+            status_since: view.status_since,
+            next_step: view.next_step,
+            missing: view.missing,
+            stale: lead.status == Status::Waiting
+                && lead.due_on.is_none()
+                && lead.next_step.trim().is_empty(),
+        });
+    }
+    Ok(BoardView { cards })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        CampaignState, CheckResult, Fit, NewBet, NewContact, NewProfile, NewRoute, ProfileKind,
+        RouteKind, Status,
+    };
+    use crate::service;
+    use jiff::civil::date;
+
+    const TODAY: Date = date(2027, 1, 12);
+
+    #[test]
+    fn a_sweep_is_not_undoable() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(&dir.path().join("pipeline.db")).unwrap();
+        let profile = service::create_profile(
+            &mut s,
+            NewProfile {
+                name: "A".into(),
+                kind: ProfileKind::Agency,
+                sender_name: "Alex Sample".into(),
+                signature: "Alex Sample".into(),
+                postal_address: "1 Sample Street, Dublin, Ireland".into(),
+                weekly_target: None,
+                calendar_url: None,
+            },
+        )
+        .unwrap()
+        .id;
+        let bet = service::create_bet(
+            &mut s,
+            profile,
+            NewBet {
+                title: "Orders".into(),
+                countries: vec!["Ireland".into()],
+                ..NewBet::default()
+            },
+        )
+        .unwrap()
+        .campaign_id;
+        service::approve_budget(&mut s, bet, 1_000_000, "dashboard").unwrap();
+        service::set_bet_state(&mut s, bet, CampaignState::Running).unwrap();
+        let person = service::add_contact(
+            &mut s,
+            profile,
+            NewContact {
+                name: "Ines Fabre".into(),
+                role: "Operations Director".into(),
+                city: "Dublin".into(),
+                country: "Ireland".into(),
+                company: "Kestrel Foods".into(),
+                domain: Some("kestrelfoods.example".into()),
+                industry: String::new(),
+                size: String::new(),
+                routes: vec![NewRoute {
+                    kind: RouteKind::Email,
+                    value: "ines@kestrelfoods.example".into(),
+                    checked: Some((CheckResult::Valid, date(2027, 1, 11))),
+                    consent_source: Some("Asked us to write".into()),
+                    consent_on: Some(date(2027, 1, 10)),
+                }],
+                signals: vec![],
+                source_label: "Directory".into(),
+                source_url: "https://directory.example/team".into(),
+                found_on: date(2027, 1, 8),
+            },
+        )
+        .unwrap()
+        .row
+        .person_id;
+        let lead = service::use_in_bet(&mut s, person, bet, TODAY)
+            .unwrap()
+            .lead_id;
+        service::set_fit(&mut s, lead, Fit::Yes, "Fit", "", "").unwrap();
+        service::save_message(&mut s, lead, "Hi, a question.", "").unwrap();
+        s.write(|tx| {
+            tx.execute("DELETE FROM events WHERE before_json IS NOT NULL", [])?;
+            tx.execute(
+                "UPDATE leads SET status='waiting', sent_count=3, due_on='2027-01-01' WHERE id=?1",
+                [lead],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        service::today(&mut s, profile, TODAY).unwrap();
+        let lead_row = crate::store::leads::lead(s.read(), lead).unwrap().unwrap();
+        assert_eq!(lead_row.status, Status::Closed);
+        let snapshots: i64 = s
+            .read()
+            .query_row(
+                "SELECT count(*) FROM events WHERE before_json IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(snapshots, 0);
+        let error = service::undo(&mut s, profile).unwrap_err();
+        assert_eq!(error.message, "There is nothing to undo.");
+        let lead_row = crate::store::leads::lead(s.read(), lead).unwrap().unwrap();
+        assert_eq!(lead_row.status, Status::Closed);
+    }
 }
