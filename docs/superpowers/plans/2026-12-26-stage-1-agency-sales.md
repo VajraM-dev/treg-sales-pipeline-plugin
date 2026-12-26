@@ -740,7 +740,7 @@ The old layout is `<home>/registry.db` and `<home>/<profile>/<campaign>/{config.
 
 - [x] Import a copy of the user's 1.x data: skipped, because the user does not need the old data.
 - [x] Run one small live recipe with a budget the user allowed. All four recipes ran within $0.30.
-- [ ] Push the branch and confirm CI passes on Windows, macOS and Linux.
+- [x] Push the branch and confirm CI passes on Windows, macOS and Linux. A trial release on a `release-test/` branch built all five archives and published nothing.
 - [ ] Before the first tag, the user turns on immutable releases and a rule that protects `v*` tags on GitHub. Then pin the checksums of the release in the `setup` skill.
 - [ ] In the live recipe, check what Treg reports as the charge when a stored answer is returned, and for 409.
 - [ ] Tag `v2.0.0-beta.1`, then test a clean install, update and uninstall on each system. Real Mac hardware is outside CI, so ask someone with a Mac to try it.
