@@ -20,7 +20,7 @@
 
 | Model | How it runs | Work |
 |---|---|---|
-| **DeepSeek V4.1 Flash** (`openrouter/deepseek/deepseek-v4.1-flash`) | `opencode run`, one git worktree per task | Writes all product code |
+| **DeepSeek V4.1 Flash** (`opencode-go/deepseek-v4.1-flash`) | `opencode run`, one git worktree per task | Writes all product code |
 | **Opus 5.6** (`model: "opus"`) | Orchestrator and Agent tool | Contracts, guard tests, country rules, integration, hard debugging, every review |
 | **Sonnet 5.6** (`model: "sonnet"`) | Agent tool | Harness setup, Treg catalog lookups, agent skills and documentation, browser test runs |
 | Haiku | not used | |
@@ -321,7 +321,7 @@ n=$1; gate=$2
 root=$(git -C "$(dirname "$0")/.." rev-parse --show-toplevel)
 tree="$root/../sales_pipeline-task-$n"
 plan="$root/docs/superpowers/plans/2026-12-26-stage-1-agency-sales.md"
-model=openrouter/deepseek/deepseek-v4.1-flash
+model=opencode-go/deepseek-v4.1-flash
 [ -d "$tree" ] || git -C "$root" worktree add -b "task-$n" "$tree" rewrite-2.0
 cp "$root/.dev/opencode.json" "$tree/opencode.json"
 mkdir -p "$tree/.dev"
