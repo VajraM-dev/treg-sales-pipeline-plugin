@@ -397,3 +397,577 @@ fn undo_restores_the_lead_and_message_exactly() {
         assert_eq!(rows(&s), expected);
     }
 }
+
+/// Moves a Not ready lead to an active status, as a person would.
+fn activate(s: &mut Store, lead: i64, to: Status) {
+    make_ready(s, lead).unwrap();
+    if to != Status::Ready {
+        service::change_status(s, lead, to, Detail::None, TODAY).unwrap();
+    }
+    assert_eq!(status(s, lead), to);
+}
+
+fn close_reason(s: &Store, lead: i64) -> Option<String> {
+    s.read()
+        .query_row("SELECT close_reason FROM leads WHERE id=?1", [lead], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+fn reply(kind: ReplyKind, text: &str) -> Detail {
+    Detail::Reply {
+        kind,
+        text: text.into(),
+        until: None,
+    }
+}
+
+fn leads_and_messages(s: &Store) -> (Vec<String>, Vec<String>) {
+    (table(s.read(), "leads"), table(s.read(), "messages"))
+}
+
+#[test]
+fn an_opt_out_closes_every_active_lead_at_the_company() {
+    for to in [
+        Status::Ready,
+        Status::Waiting,
+        Status::Replied,
+        Status::Meeting,
+        Status::Snoozed,
+    ] {
+        for by_reply in [false, true] {
+            let Db { mut s, dir: _dir } = db();
+            let (a, b) = (profile(&mut s, "A"), profile(&mut s, "B"));
+            let ours = running_bet(&mut s, a, "Orders", 1_000_000);
+            let theirs = running_bet(&mut s, b, "Orders", 1_000_000);
+            let ines = lead(&mut s, a, ours, verified("Ines Fabre", DOMAIN, INES));
+            let owen = lead(&mut s, a, ours, verified("Owen Achterberg", DOMAIN, OWEN)).lead;
+            let mara = verified("Mara Lindqvist", DOMAIN, "mara@kestrelfoods.example");
+            let mara = lead(&mut s, b, theirs, mara).lead;
+            let tom = "tom@aldersupply.example";
+            let tom = lead(
+                &mut s,
+                b,
+                theirs,
+                verified("Tom Okafor", "aldersupply.example", tom),
+            )
+            .lead;
+            activate(&mut s, ines.lead, to);
+            activate(&mut s, mara, to);
+            activate(&mut s, tom, to);
+            service::save_message(&mut s, owen, "Hi Owen, a question.", "").unwrap();
+
+            if by_reply {
+                let detail = reply(ReplyKind::OptOut, "Please stop.");
+                service::change_status(&mut s, ines.lead, Status::Replied, detail, TODAY).unwrap();
+            } else {
+                service::opt_out(&mut s, ines.person, TODAY).unwrap();
+            }
+
+            for closed in [ines.lead, mara] {
+                assert_eq!(status(&s, closed), Status::Closed, "{to:?}, {by_reply}");
+                assert_eq!(close_reason(&s, closed).as_deref(), Some("Opted out"));
+            }
+            assert_eq!(status(&s, tom), to, "another company");
+            // Nobody else at the company can become Ready.
+            assert_eq!(status(&s, owen), Status::NotReady);
+            assert!(make_ready(&mut s, owen).is_err());
+            assert_eq!(status(&s, owen), Status::NotReady);
+        }
+    }
+}
+
+#[test]
+fn a_free_mail_opt_out_closes_only_that_persons_leads() {
+    let Db { mut s, dir: _dir } = db();
+    let (a, b) = (profile(&mut s, "A"), profile(&mut s, "B"));
+    let ours = running_bet(&mut s, a, "Orders", 1_000_000);
+    let theirs = running_bet(&mut s, b, "Orders", 1_000_000);
+    let someone = |name: &str, address: &str| {
+        let route = route(&free_mail(address), CheckResult::Valid);
+        person(name, None, vec![route])
+    };
+    let here = lead(&mut s, a, ours, someone("Ines Fabre", "ines.sample"));
+    let there = lead(&mut s, b, theirs, someone("Ines Fabre", "ines.sample")).lead;
+    let owen = lead(&mut s, b, theirs, someone("Owen Achterberg", "owen.sample")).lead;
+    for id in [here.lead, there, owen] {
+        activate(&mut s, id, Status::Waiting);
+    }
+    service::opt_out(&mut s, here.person, TODAY).unwrap();
+    for id in [here.lead, there] {
+        assert_eq!(status(&s, id), Status::Closed);
+        assert_eq!(close_reason(&s, id).as_deref(), Some("Opted out"));
+    }
+    assert_eq!(status(&s, owen), Status::Waiting);
+}
+
+#[test]
+fn undo_passes_over_a_lead_with_a_later_opt_out_or_bounce() {
+    for bounce in [false, true] {
+        let Db { mut s, dir: _dir } = db();
+        let a = profile(&mut s, "A");
+        let bet = running_bet(&mut s, a, "Orders", 1_000_000);
+        let tom = "tom@aldersupply.example";
+        let tom = lead(
+            &mut s,
+            a,
+            bet,
+            verified("Tom Okafor", "aldersupply.example", tom),
+        )
+        .lead;
+        make_ready(&mut s, tom).unwrap();
+        let ines = lead(&mut s, a, bet, verified("Ines Fabre", DOMAIN, INES));
+        make_ready(&mut s, ines.lead).unwrap();
+        service::skip(&mut s, tom, TODAY).unwrap();
+        service::mark_sent(&mut s, ines.lead, TODAY).unwrap();
+        if bounce {
+            service::mark_bounced(&mut s, ines.person, INES, TODAY).unwrap();
+        } else {
+            service::opt_out(&mut s, ines.person, TODAY).unwrap();
+        }
+        let hers = |s: &Store| {
+            let sql = "SELECT l.status || l.sent_count || coalesce(l.close_reason,'') || m.sent_at
+                FROM leads l JOIN messages m ON m.lead_id=l.id WHERE l.id=?1";
+            s.read()
+                .query_row(sql, [ines.lead], |r| r.get::<_, String>(0))
+                .unwrap()
+        };
+        let skipped = "SELECT count(*) FROM leads WHERE skip_until IS NOT NULL";
+        let before = hers(&s);
+        assert_eq!(count(&s, skipped), 1);
+
+        // The newest change left is the one to Tom.
+        service::undo(&mut s, a).unwrap();
+        assert_eq!(count(&s, skipped), 0, "bounce: {bounce}");
+        assert_eq!(hers(&s), before);
+        let end = (0..20).find_map(|_| service::undo(&mut s, a).err());
+        assert_eq!(
+            end.expect("undo must end").message,
+            "There is nothing to undo."
+        );
+        assert_eq!(hers(&s), before);
+    }
+}
+
+#[test]
+fn undo_reverts_what_a_person_did_and_not_the_program() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let bet = running_bet(&mut s, a, "Orders", 1_000_000);
+    let ines = lead(&mut s, a, bet, verified("Ines Fabre", DOMAIN, INES)).lead;
+
+    // Saving the message also made the lead Ready. One undo reverts both.
+    let start = leads_and_messages(&s);
+    let view = service::save_message(&mut s, ines, "Hi Ines, a question.", "").unwrap();
+    assert_eq!(view.status, Status::Ready);
+    service::undo(&mut s, a).unwrap();
+    assert_eq!(leads_and_messages(&s), start);
+
+    make_ready(&mut s, ines).unwrap();
+    let ready = leads_and_messages(&s);
+    let snooze = Detail::Snooze {
+        until: Some(date(2027, 1, 13)),
+    };
+    service::change_status(&mut s, ines, Status::Snoozed, snooze, TODAY).unwrap();
+    service::today(&mut s, a, date(2027, 1, 14)).unwrap();
+    assert_eq!(status(&s, ines), Status::Ready, "it came back by itself");
+    // Undoing the return would only make the next Today repeat it.
+    service::undo(&mut s, a).unwrap();
+    assert_eq!(leads_and_messages(&s), ready);
+}
+
+#[test]
+fn undone_events_do_not_count() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let bet = running_bet(&mut s, a, "Orders", 1_000_000);
+    let ines = lead(&mut s, a, bet, verified("Ines Fabre", DOMAIN, INES));
+    make_ready(&mut s, ines.lead).unwrap();
+    // Sent, replies and meetings this week; then the same for the bet.
+    let counts = |s: &mut Store| {
+        let week = service::state(s, a, TODAY).unwrap().week;
+        let bet = service::bets(s, a).unwrap().bets.remove(0);
+        let week = (week.sent, week.replies, week.meetings);
+        (week, (bet.contacted, bet.replied, bet.meetings), bet.said)
+    };
+    let words = "How much does it cost?";
+    service::mark_sent(&mut s, ines.lead, TODAY).unwrap();
+    let detail = reply(ReplyKind::Question, words);
+    let view = service::change_status(&mut s, ines.lead, Status::Replied, detail, TODAY).unwrap();
+    assert_eq!(view.reply.unwrap().text, words);
+    let detail = Detail::Meeting {
+        on: Some(date(2027, 1, 14)),
+    };
+    service::change_status(&mut s, ines.lead, Status::Meeting, detail, TODAY).unwrap();
+    let (week, totals, said) = counts(&mut s);
+    assert_eq!((week, totals), ((1, 1, 1), (1, 1, 1)));
+    assert!(said.iter().any(|line| line.contains(words)), "{said:?}");
+
+    service::undo(&mut s, a).unwrap();
+    service::undo(&mut s, a).unwrap();
+    assert_eq!(counts(&mut s), ((1, 0, 0), (1, 0, 0), vec![]));
+    let view = service::save_message(&mut s, ines.lead, "Hi Ines, one more thing.", "").unwrap();
+    assert!(view.reply.is_none());
+    let person = service::contact(&mut s, ines.person).unwrap();
+    for item in view.history.iter().chain(&person.history) {
+        assert!(!item.text.contains(words), "{item:?}");
+        assert!(
+            !matches!(item.kind, EventKind::Reply | EventKind::Meeting),
+            "{item:?}"
+        );
+    }
+
+    service::undo(&mut s, a).unwrap();
+    service::undo(&mut s, a).unwrap();
+    assert_eq!(status(&s, ines.lead), Status::Ready);
+    assert_eq!(counts(&mut s), ((0, 0, 0), (0, 0, 0), vec![]));
+    let person = service::contact(&mut s, ines.person).unwrap();
+    assert_eq!(person.row.last_contact, None);
+    assert!(
+        person
+            .history
+            .iter()
+            .all(|item| item.kind != EventKind::Sent)
+    );
+}
+
+#[test]
+fn a_change_of_fit_moves_a_lead_in_and_out_of_ready() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let bet = running_bet(&mut s, a, "Orders", 1_000_000);
+    let ines = lead(&mut s, a, bet, verified("Ines Fabre", DOMAIN, INES)).lead;
+    make_ready(&mut s, ines).unwrap();
+    let ready = leads_and_messages(&s);
+    let no = service::set_fit(&mut s, ines, Fit::No, "Sells to consumers", "", "").unwrap();
+    assert_eq!(no.status, Status::NotReady);
+    service::undo(&mut s, a).unwrap();
+    assert_eq!(leads_and_messages(&s), ready);
+
+    service::set_fit(&mut s, ines, Fit::No, "Sells to consumers", "", "").unwrap();
+    let maybe = service::set_fit(&mut s, ines, Fit::Maybe, "Also sells to shops", "", "").unwrap();
+    assert_eq!(maybe.status, Status::Ready);
+}
+
+#[test]
+fn a_verified_address_makes_a_waiting_draft_ready() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let bet = running_bet(&mut s, a, "Orders", 1_000_000);
+    let unchecked = vec![route(INES, CheckResult::Unchecked)];
+    let ines = lead(
+        &mut s,
+        a,
+        bet,
+        person("Ines Fabre", Some(DOMAIN), unchecked),
+    )
+    .lead;
+    let view = service::save_message(&mut s, ines, "Hi Ines, a question.", "").unwrap();
+    assert_eq!(view.status, Status::NotReady);
+    service::add_contact(&mut s, a, verified("Ines Fabre", DOMAIN, INES)).unwrap();
+    assert_eq!(status(&s, ines), Status::Ready);
+}
+
+#[test]
+fn correcting_an_opt_out_frees_leads_that_were_held() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let first = running_bet(&mut s, a, "Orders", 1_000_000);
+    let second = running_bet(&mut s, a, "Invoices", 1_000_000);
+    let ines = lead(&mut s, a, first, verified("Ines Fabre", DOMAIN, INES));
+    make_ready(&mut s, ines.lead).unwrap();
+    let held = service::use_in_bet(&mut s, ines.person, second, TODAY)
+        .unwrap()
+        .lead_id;
+    service::set_fit(&mut s, held, Fit::Yes, "Opened a second site", "", "").unwrap();
+    service::save_message(&mut s, held, "Hi Ines, about invoices.", "").unwrap();
+    service::opt_out(&mut s, ines.person, TODAY).unwrap();
+    assert_eq!(status(&s, held), Status::NotReady);
+
+    service::correct_opt_out(&mut s, ines.person, "Logged for the wrong person").unwrap();
+    assert!(!blocked(&s, DOMAIN) && !blocked(&s, INES));
+    assert_eq!(status(&s, ines.lead), Status::Closed);
+    assert_eq!(status(&s, held), Status::Ready);
+}
+
+/// Remove the next line once `update_profile` is merged (Task 13).
+#[cfg(any())]
+#[test]
+fn a_changed_postal_address_moves_leads_in_and_out_of_ready() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let bet = running_bet(&mut s, a, "Orders", 1_000_000);
+    let ines = lead(&mut s, a, bet, verified("Ines Fabre", DOMAIN, INES)).lead;
+    make_ready(&mut s, ines).unwrap();
+    for (address, expected) in [
+        ("", Status::NotReady),
+        ("2 Sample Street, Dublin, Ireland", Status::Ready),
+    ] {
+        let new = NewProfile {
+            name: "A".into(),
+            kind: ProfileKind::Agency,
+            sender_name: "Alex Sample".into(),
+            signature: "Alex Sample".into(),
+            postal_address: address.into(),
+            weekly_target: None,
+            calendar_url: None,
+        };
+        service::update_profile(&mut s, a, new).unwrap();
+        assert_eq!(status(&s, ines), expected, "{address:?}");
+    }
+}
+
+#[test]
+fn an_opt_out_blocks_a_lead_without_a_usable_address() {
+    let Db { mut s, dir: _dir } = db();
+    let (a, b) = (profile(&mut s, "A"), profile(&mut s, "B"));
+    let theirs = running_bet(&mut s, b, "Orders", 1_000_000);
+    let unchecked = vec![route(OWEN, CheckResult::Unchecked)];
+    let owen = person("Owen Achterberg", Some(DOMAIN), unchecked);
+    let owen = lead(&mut s, b, theirs, owen).lead;
+    // No company, and only the address itself is blocked.
+    let mail = free_mail("noel.sample");
+    let noel = |result| person("Noel Quist", None, vec![route(&mail, result)]);
+    let held = lead(&mut s, b, theirs, noel(CheckResult::Risky)).lead;
+    for new in [
+        verified("Ines Fabre", DOMAIN, INES),
+        noel(CheckResult::Valid),
+    ] {
+        let id = service::add_contact(&mut s, a, new).unwrap().row.person_id;
+        service::opt_out(&mut s, id, TODAY).unwrap();
+    }
+    for id in [owen, held] {
+        let error =
+            service::change_status(&mut s, id, Status::Waiting, Detail::None, TODAY).unwrap_err();
+        assert_eq!(error.code, "do_not_contact");
+        assert_eq!(status(&s, id), Status::NotReady);
+    }
+}
+
+#[test]
+fn a_bounced_address_does_not_block_the_persons_other_address() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let bet = running_bet(&mut s, a, "Orders", 1_000_000);
+    let ines = lead(&mut s, a, bet, verified("Ines Fabre", DOMAIN, INES));
+    make_ready(&mut s, ines.lead).unwrap();
+    service::mark_bounced(&mut s, ines.person, INES, TODAY).unwrap();
+    assert_eq!(status(&s, ines.lead), Status::NotReady);
+    let second = "ines.fabre@kestrelfoods.example";
+    service::add_contact(&mut s, a, verified("Ines Fabre", DOMAIN, second)).unwrap();
+    assert_eq!(status(&s, ines.lead), Status::Ready);
+}
+
+#[test]
+fn a_draft_becomes_an_answer_when_they_reply() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let bet = running_bet(&mut s, a, "Orders", 1_000_000);
+    let ines = lead(&mut s, a, bet, verified("Ines Fabre", DOMAIN, INES)).lead;
+    let first = make_ready(&mut s, ines).unwrap().message.unwrap();
+    assert_eq!(first.kind, MessageKind::First);
+    service::mark_sent(&mut s, ines, TODAY).unwrap();
+    let view = service::save_message(&mut s, ines, "Hi Ines, one more thing.", "").unwrap();
+    let draft = view.message.unwrap();
+    assert_eq!(draft.kind, MessageKind::Followup);
+    assert!(!draft.footer.is_empty());
+
+    let detail = reply(ReplyKind::Question, "How does it work?");
+    let view = service::change_status(&mut s, ines, Status::Replied, detail, TODAY).unwrap();
+    let draft = view.message.unwrap();
+    assert_eq!(draft.kind, MessageKind::Answer);
+    assert_eq!(draft.footer, Vec::<String>::new());
+
+    let sent = service::mark_sent(&mut s, ines, TODAY).unwrap();
+    assert_eq!(
+        (sent.status, sent.due_on),
+        (Status::Waiting, Some(date(2027, 1, 18)))
+    );
+    // As a follow-up this would be 2.
+    assert_eq!(count(&s, "SELECT sent_count FROM leads"), 1);
+    let answers = "SELECT count(*) FROM messages WHERE kind='answer' AND sent_body='Hi Ines, one more thing.'";
+    assert_eq!(count(&s, answers), 1);
+}
+
+#[test]
+fn sending_is_refused_while_a_colleague_is_active() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let bet = running_bet(&mut s, a, "Orders", 1_000_000);
+    let ines = lead(&mut s, a, bet, verified("Ines Fabre", DOMAIN, INES)).lead;
+    let owen = lead(&mut s, a, bet, verified("Owen Achterberg", DOMAIN, OWEN)).lead;
+    make_ready(&mut s, ines).unwrap();
+    service::change_status(&mut s, ines, Status::Closed, Detail::NoResponse, TODAY).unwrap();
+    make_ready(&mut s, owen).unwrap();
+    let before = leads_and_messages(&s);
+    let error = service::mark_sent(&mut s, ines, TODAY).unwrap_err();
+    assert_eq!(error.code, "company_busy");
+    assert_eq!(leads_and_messages(&s), before);
+}
+
+#[test]
+fn only_an_answer_can_be_sent_without_a_usable_address() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let bet = running_bet(&mut s, a, "Orders", 1_000_000);
+    let unchecked = vec![route(INES, CheckResult::Unchecked)];
+    let ines = lead(
+        &mut s,
+        a,
+        bet,
+        person("Ines Fabre", Some(DOMAIN), unchecked),
+    )
+    .lead;
+    let owen = "owen@aldersupply.example";
+    let owen = lead(
+        &mut s,
+        a,
+        bet,
+        verified("Owen Achterberg", "aldersupply.example", owen),
+    );
+    make_ready(&mut s, owen.lead).unwrap();
+    service::mark_sent(&mut s, owen.lead, TODAY).unwrap();
+    let bounced = "owen@aldersupply.example";
+    service::mark_bounced(&mut s, owen.person, bounced, TODAY).unwrap();
+    // A first message to one, and a follow-up to the other.
+    for id in [ines, owen.lead] {
+        service::save_message(&mut s, id, "A short question.", "").unwrap();
+        let before = leads_and_messages(&s);
+        assert!(service::mark_sent(&mut s, id, TODAY).is_err());
+        assert_eq!(leads_and_messages(&s), before);
+    }
+
+    let detail = reply(ReplyKind::Question, "How does it work?");
+    service::change_status(&mut s, ines, Status::Replied, detail, TODAY).unwrap();
+    let sent = service::mark_sent(&mut s, ines, TODAY).unwrap();
+    assert_eq!(sent.status, Status::Waiting);
+}
+
+#[test]
+fn the_sent_text_and_date_are_what_was_copied_and_when() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let bet = running_bet(&mut s, a, "Orders", 1_000_000);
+    let ines = lead(&mut s, a, bet, verified("Ines Fabre", DOMAIN, INES));
+    let draft = make_ready(&mut s, ines.lead).unwrap().message.unwrap();
+    assert!(!draft.footer.is_empty());
+    // Not the real date, which the program must not use here.
+    let day = date(2027, 3, 9);
+    service::mark_sent(&mut s, ines.lead, day).unwrap();
+    let (body, at): (String, String) = s
+        .read()
+        .query_row("SELECT sent_body, sent_at FROM messages", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    // The same text as the Copy button in web/app.js.
+    assert_eq!(
+        body,
+        format!("{}\n\n{}", draft.body, draft.footer.join("\n"))
+    );
+    assert!(at.starts_with("2027-03-09T"), "{at}");
+    let events = "SELECT count(*) FROM events WHERE kind='sent' AND at LIKE '2027-03-09T%'";
+    assert_eq!(count(&s, events), 1);
+    let person = service::contact(&mut s, ines.person).unwrap();
+    assert_eq!(person.row.last_contact, Some(day));
+}
+
+#[test]
+fn a_shared_domain_is_never_a_company() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let bet = running_bet(&mut s, a, "Orders", 1_000_000);
+    let on = |name: &str, company: &str, link: &str, email: &str| NewContact {
+        company: company.into(),
+        ..verified(name, link, email)
+    };
+    let page = "https://www.linkedin.com/company/sample";
+    let first = lead(
+        &mut s,
+        a,
+        bet,
+        on("Ines Fabre", "Kestrel Foods", page, INES),
+    );
+    let tom = "tom@aldersupply.example";
+    let second = lead(&mut s, a, bet, on("Tom Okafor", "Alder Supply", page, tom));
+    let mail = free_mail("noel.sample");
+    let third = lead(
+        &mut s,
+        a,
+        bet,
+        on("Noel Quist", "Larkspur", "gmail.com", &mail),
+    );
+    for ids in [first, second, third] {
+        assert_eq!(service::contact(&mut s, ids.person).unwrap().domain, None);
+        // Three companies, so nobody is in the way of the others.
+        make_ready(&mut s, ids.lead).unwrap();
+    }
+    let shared =
+        "SELECT count(*) FROM companies WHERE domain LIKE '%linkedin%' OR domain LIKE '%gmail%'";
+    assert_eq!(count(&s, shared), 0);
+    assert_eq!(
+        count(&s, "SELECT count(DISTINCT company_id) FROM people"),
+        3
+    );
+}
+
+#[test]
+fn a_name_alone_does_not_make_two_people_one() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let people = "SELECT count(*) FROM people";
+    let known_by = |domain: Option<&str>, email: &str| {
+        person("Ines Fabre", domain, vec![route(email, CheckResult::Valid)])
+    };
+    for mail in ["ines.one", "ines.two"] {
+        service::add_contact(&mut s, a, known_by(None, &free_mail(mail))).unwrap();
+    }
+    assert_eq!(count(&s, people), 2);
+
+    let second = "ines.fabre@kestrelfoods.example";
+    let one = service::add_contact(&mut s, a, known_by(Some(DOMAIN), INES)).unwrap();
+    let same = service::add_contact(&mut s, a, known_by(Some(DOMAIN), second)).unwrap();
+    assert_eq!(one.row.person_id, same.row.person_id);
+    assert_eq!(same.routes.len(), 2);
+    assert_eq!(count(&s, people), 3);
+
+    // By company name, without a domain.
+    let named = || NewContact {
+        company: "Alder Supply".into(),
+        ..person("Tom Okafor", None, vec![])
+    };
+    for _ in 0..2 {
+        service::add_contact(&mut s, a, named()).unwrap();
+    }
+    assert_eq!(count(&s, people), 4);
+}
+
+#[test]
+fn a_source_page_at_an_opted_out_company_is_allowed() {
+    let Db { mut s, dir: _dir } = db();
+    let a = profile(&mut s, "A");
+    let ines = service::add_contact(&mut s, a, verified("Ines Fabre", DOMAIN, INES)).unwrap();
+    service::opt_out(&mut s, ines.row.person_id, TODAY).unwrap();
+    let tom = NewContact {
+        source_url: "https://kestrelfoods.example/news/partners".into(),
+        ..verified(
+            "Tom Okafor",
+            "aldersupply.example",
+            "tom@aldersupply.example",
+        )
+    };
+    service::add_contact(&mut s, a, tom).unwrap();
+}
+
+#[test]
+fn deleted_text_does_not_stay_in_the_write_ahead_log() {
+    let Db { mut s, dir } = db();
+    let a = profile(&mut s, "A");
+    let ines = service::add_contact(&mut s, a, verified("Ines Fabre", DOMAIN, INES)).unwrap();
+    let log = || std::fs::read(dir.path().join("pipeline.db-wal")).unwrap_or_default();
+    let name = b"Ines Fabre";
+    assert!(log().windows(name.len()).any(|bytes| bytes == name));
+    service::delete_person(&mut s, ines.row.person_id).unwrap();
+    assert!(!log().windows(name.len()).any(|bytes| bytes == name));
+}
