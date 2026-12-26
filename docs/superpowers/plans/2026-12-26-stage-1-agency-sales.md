@@ -238,6 +238,7 @@ pub fn bets(s, profile) -> Result<BetsView>;
 pub fn approve_budget(s, campaign_id, micro, via) -> Result<BudgetView>;
 pub fn undo(s, profile) -> Result<String>;                                    // returns what was undone
 pub fn create_profile(s, NewProfile) -> Result<ProfileView>;
+pub fn update_profile(s, id, NewProfile) -> Result<ProfileView>;              // replaces the details; kind cannot change
 pub fn switch_profile(s, id) -> Result<ProfileView>;
 pub fn create_bet(s, profile, NewBet) -> Result<BetView>;                     // state suggested
 pub fn set_bet_state(s, campaign_id, state) -> Result<BetView>;               // running needs a budget
@@ -549,6 +550,7 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 **Model:** DeepSeek · **Files:** `src/service/*.rs` · **Opus reads the diff**
 
 - [ ] Implement every `service` function. Each change writes one event in the same transaction, with `before_json` when it can be undone.
+- [ ] Add `update_profile` in `src/service/profiles.rs`. It has no stub yet. Leads held only by a missing postal address can become Ready after it.
 - [ ] `today` runs `sweep` on the profile's leads first.
 - [ ] The address shown and copied for a lead is always the one from `rules::usable_email`, never simply the first one.
 - [ ] For the address from `rules::usable_email`, look up `CountryRules::rule` with `is_named_address`. Use that rule for the message `footer` and for `checks`. The source is the person's `source_label`, or `source_url` when the label is empty. Without a usable address, both are empty. An answer to a reply has an empty footer.
