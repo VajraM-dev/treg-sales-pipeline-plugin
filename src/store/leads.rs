@@ -1,9 +1,10 @@
 //! Reads and writes leads and events.
 
+use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::Result;
-use crate::model::{Event, Lead};
+use crate::model::{Event, EventKind, Lead};
 use crate::store::{decode_json, json};
 
 const LEAD_COLUMNS: &str = "id, campaign_id, person_id, status, status_since, fit, fit_reason, \
@@ -70,6 +71,23 @@ pub fn leads_in_campaign(conn: &Connection, campaign_id: i64) -> Result<Vec<Lead
         "SELECT {LEAD_COLUMNS} FROM leads WHERE campaign_id = ?1 ORDER BY id"
     ))?;
     let rows = stmt.query_map([campaign_id], read_lead)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn leads_for_person(conn: &Connection, person_id: i64) -> Result<Vec<Lead>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {LEAD_COLUMNS} FROM leads WHERE person_id = ?1 ORDER BY id"
+    ))?;
+    let rows = stmt.query_map([person_id], read_lead)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn leads_at_company(conn: &Connection, company_id: i64) -> Result<Vec<Lead>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {LEAD_SELECT} FROM leads l JOIN people p ON p.id = l.person_id
+         WHERE p.company_id = ?1 ORDER BY l.id"
+    ))?;
+    let rows = stmt.query_map([company_id], read_lead)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -150,17 +168,28 @@ pub fn update_lead(tx: &Transaction, lead: &Lead) -> Result<()> {
     Ok(())
 }
 
-pub fn delete_lead(tx: &Transaction, id: i64) -> Result<()> {
-    tx.execute("DELETE FROM leads WHERE id = ?1", [id])?;
-    Ok(())
-}
-
 pub fn events(conn: &Connection, profile_id: i64) -> Result<Vec<Event>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {EVENT_COLUMNS} FROM events WHERE profile_id = ?1 ORDER BY at DESC, id DESC"
     ))?;
     let rows = stmt.query_map([profile_id], read_event)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// How many events of one kind count from one day up to, but not including, another.
+pub fn count_events(
+    conn: &Connection,
+    profile_id: i64,
+    kind: EventKind,
+    from: Date,
+    before: Date,
+) -> Result<u32> {
+    Ok(conn.query_row(
+        "SELECT count(*) FROM events WHERE kind = ?1 AND at >= ?2 AND at < ?3
+         AND profile_id = ?4 AND undone = 0",
+        params![kind, from, before, profile_id],
+        |r| r.get(0),
+    )?)
 }
 
 pub fn events_for_person(conn: &Connection, person_id: i64) -> Result<Vec<Event>> {
@@ -184,20 +213,6 @@ pub fn event(conn: &Connection, id: i64) -> Result<Option<Event>> {
         .query_row(
             &format!("SELECT {EVENT_COLUMNS} FROM events WHERE id = ?1"),
             [id],
-            read_event,
-        )
-        .optional()?)
-}
-
-pub fn undoable_event(conn: &Connection, profile_id: i64) -> Result<Option<Event>> {
-    Ok(conn
-        .query_row(
-            &format!(
-                "SELECT {EVENT_COLUMNS} FROM events
-                 WHERE profile_id = ?1 AND undone = 0 AND before_json IS NOT NULL
-                 ORDER BY id DESC LIMIT 1"
-            ),
-            [profile_id],
             read_event,
         )
         .optional()?)
@@ -234,7 +249,7 @@ pub fn mark_undone(tx: &Transaction, id: i64) -> Result<()> {
 mod tests {
     use super::*;
     use crate::model::{
-        Campaign, CampaignKind, CampaignState, EventKind, Fit, Person, Profile, ProfileKind, Status,
+        Campaign, CampaignKind, CampaignState, Fit, Person, Profile, ProfileKind, Status,
     };
     use crate::store::Store;
     use crate::store::contacts::insert_person;

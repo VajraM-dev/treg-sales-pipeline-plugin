@@ -1,5 +1,8 @@
 //! The do-not-contact list, kept as keyed hashes and shared by all profiles.
 
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
 use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::Sha256;
@@ -7,7 +10,7 @@ use sha2::Sha256;
 use crate::model::{Salt, Suppression, SuppressionKind};
 use crate::{Error, Kind, Result};
 
-fn hash(salt: &[u8], value: &str) -> Result<String> {
+pub(crate) fn hash(salt: &[u8], value: &str) -> Result<String> {
     let mut mac = Hmac::<Sha256>::new_from_slice(salt).map_err(|_| {
         Error::new(
             Kind::Failure,
@@ -16,14 +19,7 @@ fn hash(salt: &[u8], value: &str) -> Result<String> {
         )
     })?;
     mac.update(value.trim().to_lowercase().as_bytes());
-    let bytes = mac.finalize().into_bytes();
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes.iter() {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 15) as usize] as char);
-    }
-    Ok(out)
+    Ok(crate::hex(&mac.finalize().into_bytes()))
 }
 
 /// `value` is an email address or a domain. `kind` is `optout` or `bounce`.
@@ -45,16 +41,11 @@ pub fn add(tx: &Transaction, value: &str, kind: &str) -> Result<()> {
 
 /// Removes the entries for these values under every salt.
 pub fn remove(tx: &Transaction, values: &[&str]) -> Result<()> {
-    let mut stmt = tx.prepare("SELECT value FROM salts ORDER BY id")?;
-    let salts: Vec<Vec<u8>> = stmt
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    drop(stmt);
+    let salts = salts(tx)?;
     let mut delete = tx.prepare("DELETE FROM suppressions WHERE key_hash = ?1")?;
     for value in values {
         for salt in &salts {
-            let key_hash = hash(salt, value)?;
-            delete.execute([&key_hash])?;
+            delete.execute([hash(&salt.value, value)?])?;
         }
     }
     Ok(())
@@ -74,29 +65,66 @@ pub fn add_hash(
     Ok(())
 }
 
-/// True when any value is on the list, under any salt.
-pub fn hit(conn: &Connection, values: &[&str]) -> Result<bool> {
-    let mut stmt = conn.prepare("SELECT value FROM salts ORDER BY id")?;
-    let salts: Vec<Vec<u8>> = stmt
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    if salts.is_empty() {
-        return Ok(false);
-    }
-    let mut check = conn.prepare("SELECT 1 FROM suppressions WHERE key_hash = ?1 LIMIT 1")?;
-    for value in values {
+/// Why any of these values is on the list, under any salt. An opt-out goes before a bounce.
+pub fn kind(conn: &Connection, values: &[&str]) -> Result<Option<SuppressionKind>> {
+    let salts = salts(conn)?;
+    let mut stmt = conn.prepare("SELECT kind FROM suppressions WHERE key_hash = ?1")?;
+    let mut found = None;
+    for value in values.iter().filter(|value| !value.trim().is_empty()) {
         for salt in &salts {
-            let key_hash = hash(salt, value)?;
-            let found = check
-                .query_row([&key_hash], |_| Ok(()))
+            match stmt
+                .query_row([hash(&salt.value, value)?], |r| r.get(0))
                 .optional()?
-                .is_some();
-            if found {
-                return Ok(true);
+            {
+                Some(SuppressionKind::OptOut) => return Ok(Some(SuppressionKind::OptOut)),
+                Some(SuppressionKind::Bounce) => found = Some(SuppressionKind::Bounce),
+                None => {}
             }
         }
     }
-    Ok(false)
+    Ok(found)
+}
+
+/// True when any value is on the list, under any salt.
+pub fn hit(conn: &Connection, values: &[&str]) -> Result<bool> {
+    Ok(kind(conn, values)?.is_some())
+}
+
+/// Every opt-out, read once. Each value is hashed at most once.
+pub(crate) struct OptOuts {
+    salts: Vec<Salt>,
+    hashes: HashSet<String>,
+    seen: RefCell<HashMap<String, bool>>,
+}
+
+impl OptOuts {
+    pub fn load(conn: &Connection) -> Result<OptOuts> {
+        let mut stmt = conn.prepare("SELECT key_hash FROM suppressions WHERE kind = 'optout'")?;
+        let hashes = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(OptOuts {
+            salts: salts(conn)?,
+            hashes,
+            seen: RefCell::default(),
+        })
+    }
+
+    pub fn has(&self, value: &str) -> Result<bool> {
+        let value = value.trim().to_lowercase();
+        if self.hashes.is_empty() || value.is_empty() {
+            return Ok(false);
+        }
+        if let Some(known) = self.seen.borrow().get(&value) {
+            return Ok(*known);
+        }
+        let mut found = false;
+        for salt in &self.salts {
+            found = found || self.hashes.contains(&hash(&salt.value, &value)?);
+        }
+        self.seen.borrow_mut().insert(value, found);
+        Ok(found)
+    }
 }
 
 pub fn salts(conn: &Connection) -> Result<Vec<Salt>> {

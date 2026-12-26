@@ -12,9 +12,10 @@ use sha2::{Digest, Sha256};
 
 use crate::model::{
     Campaign, CampaignState, CheckResult, Company, EventKind, Fit, Lead, Lookup, LookupState,
-    Person, Route, RouteKind, Signal, Status,
+    Person, Route, RouteKind, Signal, Status, SuppressionKind,
 };
-use crate::rules::{is_shared_domain, normalize_domain, parse_usd};
+use crate::rules::{is_shared_domain, normalize_domain, parse_usd, url_host};
+use crate::service::{Blocked, company_of};
 use crate::store::{Store, contacts, leads as lead_store, lookups, suppression};
 use crate::treg::{Method, Price, Treg};
 use crate::{Error, Kind, Result};
@@ -370,6 +371,19 @@ impl Target {
         }
     }
 
+    /// How many addresses of this person are dead, or `None` without any.
+    fn dead_emails(&self) -> Option<String> {
+        let Target::Person(person) = self else {
+            return None;
+        };
+        let dead = person
+            .routes
+            .iter()
+            .filter(|route| route.kind == RouteKind::Email && route.result == CheckResult::Invalid)
+            .count();
+        (dead > 0).then(|| format!("{dead} dead"))
+    }
+
     fn person_id(&self) -> Option<i64> {
         self.person().map(|person| person.id)
     }
@@ -379,31 +393,6 @@ impl Target {
     }
 }
 
-fn person_blocked(conn: &rusqlite::Connection, target: &PersonTarget) -> Result<bool> {
-    let mut values: Vec<&str> = target
-        .routes
-        .iter()
-        .filter(|route| route.kind == RouteKind::Email)
-        .map(|route| route.value.as_str())
-        .collect();
-    if let Some(email) = target.email.as_deref()
-        && !values.contains(&email)
-    {
-        values.push(email);
-    }
-    if let Some(domain) = target
-        .company
-        .as_ref()
-        .and_then(|company| company.domain.as_deref())
-    {
-        values.push(domain);
-    }
-    if values.is_empty() {
-        return Ok(false);
-    }
-    suppression::hit(conn, &values)
-}
-
 fn targets_for_step(
     conn: &rusqlite::Connection,
     step: &StepDef,
@@ -411,15 +400,13 @@ fn targets_for_step(
     campaign: &Campaign,
     report: &mut RunReport,
 ) -> Result<Vec<Target>> {
+    let blocked = Blocked::load(conn)?;
     match step.for_each.as_str() {
         "bet" => Ok(vec![Target::Bet]),
         "company" => {
             let mut targets = Vec::new();
             for company in contacts::campaign_companies(conn, campaign.id)? {
-                if let Some(domain) = company.domain.as_deref()
-                    && !domain.trim().is_empty()
-                    && suppression::hit(conn, &[domain.trim()])?
-                {
+                if blocked.company(Some(&company.name), company.domain.as_deref())? {
                     report.skipped = report.skipped.saturating_add(1);
                     continue;
                 }
@@ -436,14 +423,14 @@ fn targets_for_step(
                 let Some(person) = contacts::person(conn, lead.person_id)? else {
                     continue;
                 };
-                let company = match person.company_id {
-                    Some(id) => contacts::company(conn, id)?,
-                    None => None,
-                };
+                let company = company_of(conn, &person)?;
                 let routes = contacts::routes(conn, person.id)?;
                 let email = match save {
                     Save::Email => {
-                        if routes.iter().any(|route| route.kind == RouteKind::Email) {
+                        // Someone whose addresses are all dead needs another one.
+                        if routes.iter().any(|route| {
+                            route.kind == RouteKind::Email && route.result != CheckResult::Invalid
+                        }) {
                             continue;
                         }
                         None
@@ -467,7 +454,7 @@ fn targets_for_step(
                     email,
                     routes,
                 };
-                if person_blocked(conn, &target)? {
+                if blocked.person(&target.person, &target.routes, target.company.as_ref())? {
                     report.skipped = report.skipped.saturating_add(1);
                     continue;
                 }
@@ -609,7 +596,7 @@ fn make_key(
     method: Method,
     endpoint: &str,
     body: &Value,
-    date: Option<Date>,
+    extra: Option<&str>,
 ) -> String {
     let method = match method {
         Method::Post => "POST",
@@ -622,18 +609,11 @@ fn make_key(
         body.clone(),
     ]);
     let mut bytes = serde_json::to_vec(&input).unwrap_or_default();
-    if let Some(date) = date {
+    if let Some(extra) = extra {
         bytes.push(b'|');
-        bytes.extend_from_slice(date.to_string().as_bytes());
+        bytes.extend_from_slice(extra.as_bytes());
     }
-    let digest = Sha256::digest(&bytes);
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest.iter() {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 15) as usize] as char);
-    }
-    out
+    crate::hex(&Sha256::digest(&bytes))
 }
 
 fn within_a_day(at: Timestamp) -> bool {
@@ -670,8 +650,19 @@ fn run_step(
             report.skipped = report.skipped.saturating_add(1);
             continue;
         };
-        let date = (save == Save::Signal).then_some(info.today);
-        let key = make_key(info.campaign.id, method, &step.endpoint, &body, date);
+        // Another key asks again: for news every day, and for an email after each address that died.
+        let extra = match save {
+            Save::Signal => Some(info.today.to_string()),
+            Save::Email => target.dead_emails(),
+            _ => None,
+        };
+        let key = make_key(
+            info.campaign.id,
+            method,
+            &step.endpoint,
+            &body,
+            extra.as_deref(),
+        );
         let prepared = s.write(|tx| {
             let mut record;
             let mut old_cap = 0i64;
@@ -1125,9 +1116,16 @@ fn save_email(
                 };
                 let text = text.to_lowercase();
                 let routes = contacts::routes(tx, person.id)?;
-                if routes.iter().any(|route| {
+                let known = routes.iter().find(|route| {
                     route.kind == RouteKind::Email && route.value.eq_ignore_ascii_case(&text)
-                }) {
+                });
+                if known.is_some_and(|route| route.result == CheckResult::Invalid)
+                    || suppression::kind(tx, &[&text])? == Some(SuppressionKind::Bounce)
+                {
+                    outcome.skipped = outcome.skipped.saturating_add(1);
+                    continue;
+                }
+                if known.is_some() {
                     outcome.saved = outcome.saved.saturating_add(1);
                     continue;
                 }
@@ -1185,10 +1183,7 @@ fn save_email(
 }
 
 fn refresh_person_leads(tx: &Transaction, person: &Person, today: Date) -> Result<Vec<Lead>> {
-    let leads: Vec<Lead> = lead_store::leads(tx, person.profile_id)?
-        .into_iter()
-        .filter(|lead| lead.person_id == person.id)
-        .collect();
+    let leads = lead_store::leads_for_person(tx, person.id)?;
     for lead in &leads {
         crate::service::refresh_lead(tx, lead.id, today)?;
     }
@@ -1240,43 +1235,29 @@ fn save_company(
             if is_shared_domain(&domain) {
                 return Ok(RowOutcome::Unmapped);
             }
-            if suppression::hit(tx, &[domain.as_str()])? {
-                return Ok(RowOutcome::Skipped);
-            }
             Some(domain)
         }
         None => None,
     };
+    if Blocked::load(tx)?.company(Some(&name), domain.as_deref())? {
+        return Ok(RowOutcome::Skipped);
+    }
     let industry = optional_str(row, &step.map, "industry").unwrap_or_default();
     let size = optional_str(row, &step.map, "size").unwrap_or_default();
     let city = optional_str(row, &step.map, "city").unwrap_or_default();
     let country = optional_str(row, &step.map, "country")
         .map(|value| country_name(&value))
         .unwrap_or_default();
-    let company_id = match domain.as_deref() {
-        Some(domain) => match contacts::company_by_domain(tx, campaign.profile_id, domain)? {
-            Some(company) => company.id,
-            None => contacts::insert_company(
-                tx,
-                &Company {
-                    id: 0,
-                    profile_id: campaign.profile_id,
-                    name,
-                    domain: Some(domain.to_string()),
-                    industry,
-                    size,
-                    city,
-                    country,
-                },
-            )?,
-        },
+    let known = contacts::match_company(tx, campaign.profile_id, &name, domain.as_deref())?;
+    let company_id = match known {
+        Some(company) => company.id,
         None => contacts::insert_company(
             tx,
             &Company {
                 id: 0,
                 profile_id: campaign.profile_id,
                 name,
-                domain: None,
+                domain,
                 industry,
                 size,
                 city,
@@ -1357,9 +1338,7 @@ fn save_person(
     let company = target.company();
     let company_id = company.map(|company| company.id);
     let existing = match company {
-        Some(company) => {
-            contacts::person_by_name_and_company(tx, campaign.profile_id, &name, &company.name)?
-        }
+        Some(company) => contacts::person_in_company(tx, company.id, &name)?,
         None => None,
     };
     let mut is_new = false;
@@ -1453,37 +1432,13 @@ fn save_person(
     Ok(true)
 }
 
-fn url_host(url: &str) -> Option<String> {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let after_scheme = match trimmed.split_once("://") {
-        Some((_, rest)) => rest,
-        None => trimmed,
-    };
-    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    let host = match host_port.rsplit_once(':') {
-        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => host,
-        _ => host_port,
-    };
-    let host = host
-        .trim_matches(['[', ']'])
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    (!host.is_empty()).then_some(host)
-}
-
 fn source_label_for(url: &str) -> String {
     match url_host(url) {
-        Some(host) if host == "linkedin.com" || host.ends_with(".linkedin.com") => {
+        host if host.is_empty() => "a business contact directory".to_string(),
+        host if host == "linkedin.com" || host.ends_with(".linkedin.com") => {
             "your LinkedIn profile".to_string()
         }
-        Some(host) => host,
-        None => "a business contact directory".to_string(),
+        host => host,
     }
 }
 
@@ -1718,6 +1673,38 @@ mod tests {
 
     fn run(s: &mut Store, t: &dyn Treg, recipe: &str, bet: i64, rows: u32) -> Result<RunReport> {
         run_from(RECIPES, s, t, recipe, bet, rows, TODAY)
+    }
+
+    #[test]
+    fn someone_with_only_dead_addresses_is_looked_up_again_for_another_one() {
+        let (_dir, mut s) = db();
+        let p = profile(&mut s, "A");
+        let bet = running_bet(&mut s, p, 1_000_000);
+        let (person, _) = add_person(&mut s, p, bet, "Owen Achterberg", "company0.example", None);
+        let answer = |email: &str| Answer::Reply {
+            result: json!({"output": {"email": email}}),
+            charged: Some(4_000),
+            status: 200,
+        };
+        let first = "found@company0.example";
+        let answers = vec![answer(first), answer(first)];
+        let treg = Fake::new(price(CAP, CAP), answers);
+        run(&mut s, &treg, "emails", bet, 5).unwrap();
+        run(&mut s, &treg, "emails", bet, 5).unwrap();
+        assert_eq!(treg.call_count(), 1, "the address may still work");
+
+        service::mark_bounced(&mut s, person, first, TODAY).unwrap();
+        let report = run(&mut s, &treg, "emails", bet, 5).unwrap();
+        assert_eq!((report.saved, report.skipped), (0, 1));
+        run(&mut s, &treg, "emails", bet, 5).unwrap();
+        assert_eq!(
+            treg.call_count(),
+            2,
+            "the same question is not paid for twice"
+        );
+        let routes = contacts::routes(s.read(), person).unwrap();
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].result, CheckResult::Invalid);
     }
 
     #[test]

@@ -61,3 +61,10 @@ CREATE TABLE requests(id INTEGER PRIMARY KEY, profile_id INTEGER NOT NULL REFERE
   text TEXT NOT NULL DEFAULT '' CHECK(length(text) <= 300),
   state TEXT NOT NULL CHECK(state IN ('waiting','working','done','failed')), result TEXT,
   created_at TEXT NOT NULL, claimed_at TEXT, finished_at TEXT) STRICT;
+CREATE INDEX people_company ON people(company_id);
+CREATE INDEX routes_email ON routes(lower(value)) WHERE kind = 'email';
+CREATE INDEX leads_person ON leads(person_id);
+CREATE INDEX messages_lead ON messages(lead_id);
+CREATE INDEX events_person ON events(person_id);
+CREATE INDEX events_lead ON events(lead_id);
+CREATE INDEX events_kind ON events(kind, at);

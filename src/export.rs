@@ -10,7 +10,8 @@ use crate::error::{Error, Kind};
 use crate::model::{
     CampaignKind, CampaignState, CheckResult, EventKind, Fit, Lead, RouteKind, Status,
 };
-use crate::store::{Store, contacts, leads, lookups, profiles, suppression};
+use crate::service::Blocked;
+use crate::store::{Store, contacts, leads, lookups, profiles};
 
 const CELL_LIMIT: usize = 32_767;
 
@@ -232,23 +233,14 @@ pub fn workbook(s: &Store, profile: i64) -> Result<Vec<u8>> {
         "Source link",
         "Found on",
     ];
+    let blocked = Blocked::load(conn)?;
+    let mut all_routes = contacts::routes_by_person(conn, profile)?;
     let mut contact_rows = Vec::with_capacity(people.len());
     for person in &people {
         let company = person.company_id.and_then(|id| companies.get(&id));
         let domain = company.and_then(|c| c.domain.clone());
-        let domain_blocked = match &domain {
-            Some(value) => suppression::hit(conn, &[value.as_str()])?,
-            None => false,
-        };
-        let routes = contacts::routes(conn, person.id)?;
-        let mut address_blocked = false;
-        for route in &routes {
-            if route.kind == RouteKind::Email && suppression::hit(conn, &[route.value.as_str()])? {
-                address_blocked = true;
-                break;
-            }
-        }
-        let do_not_contact = domain_blocked || address_blocked;
+        let routes = all_routes.remove(&person.id).unwrap_or_default();
+        let do_not_contact = blocked.person(person, &routes, company)?;
         let mut emails = Vec::new();
         let mut checks = Vec::new();
         let mut consents = Vec::new();
@@ -634,7 +626,7 @@ mod tests {
                         undone: false,
                     },
                 )?;
-                suppression::add(tx, "opted@sample.example", "optout")?;
+                crate::store::suppression::add(tx, "opted@sample.example", "optout")?;
                 Ok(profile)
             })
             .unwrap();

@@ -160,6 +160,11 @@ pub fn change(
         return Err(Error::new(Kind::Failure, "not_ready", explain(found)));
     }
     next.status_since = today;
+    next.next_step = String::new();
+    if lead.status == Status::Closed && next.status == Status::Ready {
+        // Contact starts over, so the next message is a first message.
+        next.sent_count = 0;
+    }
     if next.status != Status::Snoozed {
         next.snoozed_from = None;
     }

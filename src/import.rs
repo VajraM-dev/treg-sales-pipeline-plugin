@@ -3,14 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use hmac::{Hmac, KeyInit, Mac};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use serde::Serialize;
 use serde_json::{Value, json};
-use sha2::Sha256;
 
 use crate::model::*;
 use crate::rules;
@@ -110,28 +108,6 @@ fn old_domain(value: &str) -> String {
     rules::normalize_domain(raw).unwrap_or_else(|_| raw.trim_end_matches('.').to_ascii_lowercase())
 }
 
-fn source_host(url: &str) -> String {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let after_scheme = match trimmed.split_once("://") {
-        Some((_, rest)) => rest,
-        None => trimmed,
-    };
-    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    let host = match host_port.rsplit_once(':') {
-        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => host,
-        _ => host_port,
-    };
-    host.trim_matches(['[', ']'])
-        .trim_end_matches('.')
-        .to_ascii_lowercase()
-}
-
 fn history_entries(record: &Value) -> Vec<&Value> {
     record
         .get("history")
@@ -161,47 +137,6 @@ fn touches(record: &Value) -> i64 {
         .and_then(Value::as_i64)
         .unwrap_or(0)
         .max(0)
-}
-
-fn old_hash(salt: &[u8], value: &str) -> Option<String> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(salt).ok()?;
-    mac.update(value.trim().to_lowercase().as_bytes());
-    let bytes = mac.finalize().into_bytes();
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes.iter() {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 15) as usize] as char);
-    }
-    Some(out)
-}
-
-fn suppression_kind(tx: &Transaction, values: &[&str]) -> Result<Option<SuppressionKind>> {
-    let salts = suppression::salts(tx)?;
-    let mut bounced = false;
-    for value in values {
-        if value.trim().is_empty() {
-            continue;
-        }
-        for salt in &salts {
-            let Some(key) = old_hash(&salt.value, value) else {
-                continue;
-            };
-            let kind: Option<SuppressionKind> = tx
-                .query_row(
-                    "SELECT kind FROM suppressions WHERE key_hash = ?1",
-                    [&key],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            match kind {
-                Some(SuppressionKind::OptOut) => return Ok(Some(SuppressionKind::OptOut)),
-                Some(SuppressionKind::Bounce) => bounced = true,
-                None => {}
-            }
-        }
-    }
-    Ok(bounced.then_some(SuppressionKind::Bounce))
 }
 
 fn active_rank(status: Status) -> Option<u8> {
@@ -530,7 +465,7 @@ fn parse_person(item: &Value, raw: &Value, is_main: bool) -> Option<PersonSpec> 
         if !own.is_empty() && own != "Imported from version 1" {
             own
         } else {
-            source_host(&source_url)
+            rules::url_host(&source_url)
         }
     };
     Some(PersonSpec {
@@ -1248,14 +1183,10 @@ fn import_suppressions(tx: &Transaction, old: &OldData, counts: &mut ImportCount
             }
             for (_, salt) in &old.salts {
                 for value in optouts.iter().filter(|value| !value.is_empty()) {
-                    if let Some(hash) = old_hash(salt, value) {
-                        optout_hashes.insert(hash);
-                    }
+                    optout_hashes.insert(suppression::hash(salt, value)?);
                 }
                 for value in bounces.iter().filter(|value| !value.is_empty()) {
-                    if let Some(hash) = old_hash(salt, value) {
-                        bounce_hashes.insert(hash);
-                    }
+                    bounce_hashes.insert(suppression::hash(salt, value)?);
                 }
             }
         }
@@ -1298,14 +1229,8 @@ fn insert_message_if_new(
                 |row| row.get(0),
             )
             .optional()?,
-        None => tx
-            .query_row(
-                "SELECT 1 FROM messages
-                 WHERE lead_id = ?1 AND body = ?2 AND sent_at IS NULL LIMIT 1",
-                params![lead_id, &spec.body],
-                |row| row.get(0),
-            )
-            .optional()?,
+        // A lead has one draft.
+        None => crate::store::messages::draft(tx, lead_id)?.map(|draft| draft.id),
     };
     if exists.is_some() {
         return Ok(());
@@ -1440,8 +1365,10 @@ pub fn plan(from: &Path) -> Result<ImportPlan> {
     })
 }
 
+/// Only leads in `new_leads` can change, except that an opt-out closes every active lead.
 fn finish_import(
     tx: &Transaction,
+    new_leads: &BTreeSet<i64>,
     ready_leads: &mut BTreeSet<i64>,
     unresolved: &mut BTreeSet<String>,
 ) -> Result<()> {
@@ -1465,13 +1392,14 @@ fn finish_import(
             {
                 values.push(domain.trim().to_string());
             }
-            for route in crate::store::contacts::routes(tx, person.id)? {
+            let routes = crate::store::contacts::routes(tx, person.id)?;
+            for route in &routes {
                 if route.kind == RouteKind::Email && !route.value.trim().is_empty() {
                     values.push(route.value.trim().to_string());
                 }
             }
             let refs: Vec<&str> = values.iter().map(String::as_str).collect();
-            match suppression_kind(tx, &refs)? {
+            match suppression::kind(tx, &refs)? {
                 Some(SuppressionKind::OptOut) => {
                     let next = rules::change(
                         &lead,
@@ -1485,7 +1413,15 @@ fn finish_import(
                     crate::store::leads::update_lead(tx, &next)?;
                     ready_leads.remove(&lead.id);
                 }
-                Some(SuppressionKind::Bounce) => {
+                Some(SuppressionKind::Bounce)
+                    if new_leads.contains(&lead.id)
+                        && rules::usable_email(
+                            &person,
+                            &routes,
+                            rules::CountryRules::shipped(),
+                        )
+                        .is_none() =>
+                {
                     if lead.status != Status::NotReady {
                         let next =
                             rules::change(&lead, Status::NotReady, &Detail::None, None, today)?;
@@ -1493,7 +1429,7 @@ fn finish_import(
                     }
                     ready_leads.remove(&lead.id);
                 }
-                None => {}
+                _ => {}
             }
         }
     }
@@ -1538,12 +1474,18 @@ fn finish_import(
                 } else {
                     active_rank(lead.status).unwrap_or(0)
                 };
-                (rank, lead.status_since, lead.id)
+                // A lead that was here before the import stays as it is.
+                (
+                    !new_leads.contains(&lead.id),
+                    rank,
+                    lead.status_since,
+                    lead.id,
+                )
             })
             .map(|lead| lead.id);
         let company_name = company_names.get(&company_id).cloned().unwrap_or_default();
         for lead in leads {
-            if Some(lead.id) == winner {
+            if Some(lead.id) == winner || !new_leads.contains(&lead.id) {
                 continue;
             }
             if lead.status != Status::NotReady {
@@ -1574,6 +1516,8 @@ pub fn apply(s: &mut Store, plan: &ImportPlan) -> Result<ImportReport> {
         let mut counts = ImportCounts::default();
         import_suppressions(tx, &old, &mut counts)?;
         let mut ready_leads = BTreeSet::new();
+        let mut new_leads = BTreeSet::new();
+        let mut new_routes = BTreeSet::new();
 
         let mut by_profile: BTreeMap<String, Vec<&OldCampaign>> = BTreeMap::new();
         for campaign in &old.campaigns {
@@ -1605,35 +1549,38 @@ pub fn apply(s: &mut Store, plan: &ImportPlan) -> Result<ImportReport> {
                     if domain.is_empty() {
                         continue;
                     }
-                    let company_id =
-                        match crate::store::contacts::company_by_domain(tx, profile_id, &domain)? {
-                            Some(company) => company.id,
-                            None => {
-                                let name = {
-                                    let value = field_text(&account.record, "company");
-                                    if value.is_empty() {
-                                        domain.clone()
-                                    } else {
-                                        value
-                                    }
-                                };
-                                let id = crate::store::contacts::insert_company(
-                                    tx,
-                                    &Company {
-                                        id: 0,
-                                        profile_id,
-                                        name,
-                                        domain: Some(domain.clone()),
-                                        industry: field_text(&account.record, "industry"),
-                                        size: field_text(&account.record, "size"),
-                                        city: field_text(&account.record, "city"),
-                                        country: field_text(&account.record, "country"),
-                                    },
-                                )?;
-                                counts.companies += 1;
-                                id
-                            }
-                        };
+                    let company = field_text(&account.record, "company");
+                    let known = crate::store::contacts::match_company(
+                        tx,
+                        profile_id,
+                        &company,
+                        Some(&domain),
+                    )?;
+                    let company_id = match known {
+                        Some(company) => company.id,
+                        None => {
+                            let name = if company.is_empty() {
+                                domain.clone()
+                            } else {
+                                company
+                            };
+                            let id = crate::store::contacts::insert_company(
+                                tx,
+                                &Company {
+                                    id: 0,
+                                    profile_id,
+                                    name,
+                                    domain: Some(domain.clone()),
+                                    industry: field_text(&account.record, "industry"),
+                                    size: field_text(&account.record, "size"),
+                                    city: field_text(&account.record, "city"),
+                                    country: field_text(&account.record, "country"),
+                                },
+                            )?;
+                            counts.companies += 1;
+                            id
+                        }
+                    };
                     crate::store::contacts::link_campaign_company(tx, campaign_id, company_id)?;
                     domain_company.insert(domain.clone(), company_id);
 
@@ -1684,7 +1631,7 @@ pub fn apply(s: &mut Store, plan: &ImportPlan) -> Result<ImportReport> {
                         unresolved.insert(line.clone());
                     }
                     for (email, day) in bounce_entries(&account.record, &people_specs) {
-                        if suppression_kind(tx, &[&email])?.is_none() {
+                        if suppression::kind(tx, &[&email])?.is_none() {
                             suppression::add(tx, &email, "bounce")?;
                         }
                         for routes in &mut resolved.routes {
@@ -1719,18 +1666,13 @@ pub fn apply(s: &mut Store, plan: &ImportPlan) -> Result<ImportReport> {
                         let person_id = match existing {
                             Some(id) => id,
                             None => {
-                                let by_name: Option<i64> = tx
-                                    .query_row(
-                                        "SELECT id FROM people
-                                         WHERE profile_id = ?1 AND company_id = ?2
-                                           AND lower(name) = lower(?3)
-                                         ORDER BY id LIMIT 1",
-                                        params![profile_id, company_id, &person.name],
-                                        |row| row.get(0),
-                                    )
-                                    .optional()?;
+                                let by_name = crate::store::contacts::person_in_company(
+                                    tx,
+                                    company_id,
+                                    &person.name,
+                                )?;
                                 match by_name {
-                                    Some(id) => id,
+                                    Some(known) => known.id,
                                     None => {
                                         let id = crate::store::contacts::insert_person(
                                             tx,
@@ -1778,7 +1720,8 @@ pub fn apply(s: &mut Store, plan: &ImportPlan) -> Result<ImportReport> {
                                 .optional()?;
                             match existing {
                                 Some((id, old_result, old_checked)) => {
-                                    if (old_result != *result || old_checked != *checked_on)
+                                    if new_routes.contains(&id)
+                                        && (old_result != *result || old_checked != *checked_on)
                                         && let Some(mut route) =
                                             crate::store::contacts::route(tx, id)?
                                     {
@@ -1788,7 +1731,7 @@ pub fn apply(s: &mut Store, plan: &ImportPlan) -> Result<ImportReport> {
                                     }
                                 }
                                 None => {
-                                    crate::store::contacts::insert_route(
+                                    new_routes.insert(crate::store::contacts::insert_route(
                                         tx,
                                         &Route {
                                             id: 0,
@@ -1800,7 +1743,7 @@ pub fn apply(s: &mut Store, plan: &ImportPlan) -> Result<ImportReport> {
                                             consent_source: None,
                                             consent_on: None,
                                         },
-                                    )?;
+                                    )?);
                                 }
                             }
                         }
@@ -1874,10 +1817,13 @@ pub fn apply(s: &mut Store, plan: &ImportPlan) -> Result<ImportReport> {
                                 },
                             )?,
                         };
+                        if created {
+                            new_leads.insert(lead_id);
+                        }
                         if created && imported_ready {
                             ready_leads.insert(lead_id);
                         }
-                        if is_main {
+                        if is_main && new_leads.contains(&lead_id) {
                             for spec in &message_specs {
                                 insert_message_if_new(tx, lead_id, spec, &mut counts)?;
                             }
@@ -1933,7 +1879,7 @@ pub fn apply(s: &mut Store, plan: &ImportPlan) -> Result<ImportReport> {
                 }
             }
         }
-        finish_import(tx, &mut ready_leads, &mut unresolved)?;
+        finish_import(tx, &new_leads, &mut ready_leads, &mut unresolved)?;
         Ok(counts)
     })?;
     Ok(ImportReport {
@@ -2044,7 +1990,7 @@ mod tests {
         }
 
         fn block(&self, value: &str) {
-            let key = old_hash(&SALT, value).unwrap();
+            let key = suppression::hash(&SALT, value).unwrap();
             Connection::open(self.dir.path().join("registry.db"))
                 .unwrap()
                 .execute("INSERT INTO guard VALUES(?1, 'owner', 1)", [key])
@@ -2256,6 +2202,75 @@ mod tests {
             .unwrap();
         assert_eq!(result, CheckResult::Invalid);
         assert!(suppression::hit(s.read(), &["owen@kestrelfoods.example"]).unwrap());
+    }
+
+    #[test]
+    fn a_second_import_leaves_edited_leads_messages_and_addresses_alone() {
+        let old = TestOld::new();
+        old.campaign("studio", "spring");
+        for (domain, name) in [
+            ("kestrelfoods.example", "Owen Achterberg"),
+            ("aldersupply.example", "Tom Okafor"),
+        ] {
+            old.account(
+                "studio",
+                "spring",
+                domain,
+                json!({
+                    "contact": name, "email": format!("sample@{domain}"),
+                    "verification": "valid", "verified_date": "2026-12-03",
+                    "status": "contacted", "touches": 1, "first_contact": "2026-12-04",
+                    "last_touch": "2026-12-04", "draft": {"body": "Hi, one more question."},
+                    "history": [
+                        {"event": "research", "date": "2026-12-02"},
+                        {"event": "contacted", "date": "2026-12-04"}
+                    ],
+                }),
+            );
+        }
+        let (mut s, _dir) = test_db();
+        old.import(&mut s);
+        let leads: Vec<(i64, i64)> = s
+            .read()
+            .prepare("SELECT id, person_id FROM leads ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(std::result::Result::unwrap)
+            .collect();
+        let today = crate::today();
+        crate::service::save_message(&mut s, leads[0].0, "My own words.", "").unwrap();
+        let person = crate::service::contact(&mut s, leads[1].1).unwrap();
+        let email = person.routes[0].value.clone();
+        crate::service::mark_bounced(&mut s, leads[1].1, &email, today).unwrap();
+        crate::service::change_status(&mut s, leads[1].0, Status::Meeting, Detail::None, today)
+            .unwrap();
+        let rows = |s: &Store| {
+            let tables = [
+                "leads",
+                "messages",
+                "routes",
+                "events",
+                "people",
+                "suppressions",
+            ];
+            tables.map(|table| {
+                let mut stmt = s.read().prepare(&format!("SELECT * FROM {table}")).unwrap();
+                let columns = stmt.column_count();
+                stmt.query_map([], |row| {
+                    (0..columns)
+                        .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .unwrap()
+                .map(std::result::Result::unwrap)
+                .collect::<Vec<_>>()
+            })
+        };
+        let before = rows(&s);
+        let report = old.import(&mut s);
+        assert_eq!(report.counts, ImportCounts::default());
+        assert_eq!(rows(&s), before);
     }
 
     #[test]

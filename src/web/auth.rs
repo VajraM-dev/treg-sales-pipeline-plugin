@@ -23,7 +23,6 @@ const CODE_LIFE: Duration = Duration::from_secs(120);
 
 /// 32 random bytes as 64 lowercase hex characters.
 pub fn new_token() -> Result<String> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| {
         Error::new(
@@ -32,12 +31,7 @@ pub fn new_token() -> Result<String> {
             format!("The security token could not be generated: {e}"),
         )
     })?;
-    let mut token = String::with_capacity(64);
-    for byte in bytes {
-        token.push(HEX[usize::from(byte >> 4)] as char);
-        token.push(HEX[usize::from(byte & 0x0f)] as char);
-    }
-    Ok(token)
+    Ok(crate::hex(&bytes))
 }
 
 pub(super) fn token_matches(expected: &str, given: &str) -> bool {

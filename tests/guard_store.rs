@@ -725,11 +725,13 @@ fn a_change_of_fit_moves_a_lead_in_and_out_of_ready() {
     make_ready(&mut s, ines).unwrap();
     let ready = leads_and_messages(&s);
     let no = service::set_fit(&mut s, ines, Fit::No, "Sells to consumers", "", "").unwrap();
-    assert_eq!(no.status, Status::NotReady);
+    assert_eq!(no.status, Status::Closed);
     service::undo(&mut s, a).unwrap();
     assert_eq!(leads_and_messages(&s), ready);
 
-    service::set_fit(&mut s, ines, Fit::No, "Sells to consumers", "", "").unwrap();
+    service::change_status(&mut s, ines, Status::NotReady, Detail::None, TODAY).unwrap();
+    let no = service::set_fit(&mut s, ines, Fit::No, "Sells to consumers", "", "").unwrap();
+    assert_eq!(no.status, Status::NotReady);
     let maybe = service::set_fit(&mut s, ines, Fit::Maybe, "Also sells to shops", "", "").unwrap();
     assert_eq!(maybe.status, Status::Ready);
 }

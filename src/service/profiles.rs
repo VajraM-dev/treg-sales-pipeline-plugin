@@ -4,10 +4,10 @@ use jiff::{SignedDuration, Timestamp, ToSpan};
 use crate::Result;
 use crate::model::*;
 use crate::store::{
-    self, Store, contacts as contact_store, leads as lead_store, profiles as profile_store,
-    requests as request_store,
+    self, Store, leads as lead_store, profiles as profile_store, requests as request_store,
 };
 
+use super::requests::{request_view, stuck};
 use super::{profile_or_err, record_event, refresh_lead_logged, usage, utc_date};
 
 pub fn create_profile(s: &mut Store, new: NewProfile) -> Result<ProfileView> {
@@ -121,31 +121,18 @@ pub fn state(s: &mut Store, profile: i64, today: Date) -> Result<StateView> {
     let demo = matches!(store::get_meta(conn, "demo")?.as_deref(), Some("1"));
     let all_profiles = profile_store::profiles(conn)?;
     let monday = today - i64::from(today.weekday().to_monday_zero_offset()).days();
-    let mut sent = 0u32;
-    let mut replies = 0u32;
-    let mut meetings = 0u32;
-    for event in lead_store::events(conn, profile)? {
-        if event.undone {
-            continue;
-        }
-        let day = utc_date(event.at);
-        if day < monday || day > today {
-            continue;
-        }
-        match event.kind {
-            EventKind::Sent => sent += 1,
-            EventKind::Reply => replies += 1,
-            EventKind::Meeting => meetings += 1,
-            _ => {}
-        }
-    }
-    let working = !request_store::working_requests(conn)?.is_empty();
+    let tomorrow = today + 1.day();
+    let count = |kind| lead_store::count_events(conn, profile, kind, monday, tomorrow);
+    let now = Timestamp::now();
+    let working = request_store::working_requests(conn)?
+        .iter()
+        .any(|request| !stuck(request, now));
     let agent = if working {
         AgentState::Working
     } else {
         match request_store::heartbeat(conn)? {
             Some(heartbeat) => {
-                let elapsed = Timestamp::now().duration_since(heartbeat);
+                let elapsed = now.duration_since(heartbeat);
                 if elapsed < SignedDuration::from_secs(6) {
                     AgentState::Listening
                 } else {
@@ -173,29 +160,11 @@ pub fn state(s: &mut Store, profile: i64, today: Date) -> Result<StateView> {
     let order = |a: &Request, b: &Request| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id));
     waiting_working.sort_by(order);
     finished_today.sort_by(order);
-    let mut requests = Vec::new();
-    for request in waiting_working.into_iter().chain(finished_today) {
-        let person = match request.person_id {
-            Some(id) => contact_store::person(conn, id)?.map(|person| person.name),
-            None => None,
-        };
-        let bet = match request.campaign_id {
-            Some(id) => profile_store::campaign(conn, id)?.map(|campaign| campaign.title),
-            None => None,
-        };
-        requests.push(RequestView {
-            id: request.id,
-            action: request.action,
-            person_id: request.person_id,
-            person,
-            campaign_id: request.campaign_id,
-            bet,
-            text: request.text,
-            state: request.state,
-            result: request.result,
-            created_at: request.created_at,
-        });
-    }
+    let requests = waiting_working
+        .iter()
+        .chain(&finished_today)
+        .map(|request| request_view(conn, request))
+        .collect::<Result<_>>()?;
     let target = profile_row.weekly_target;
     Ok(StateView {
         revision,
@@ -204,10 +173,10 @@ pub fn state(s: &mut Store, profile: i64, today: Date) -> Result<StateView> {
         profile: profile_row,
         profiles: all_profiles,
         week: WeekView {
-            sent,
+            sent: count(EventKind::Sent)?,
             target,
-            replies,
-            meetings,
+            replies: count(EventKind::Reply)?,
+            meetings: count(EventKind::Meeting)?,
         },
         agent,
         requests,
