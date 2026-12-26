@@ -35,3 +35,16 @@ pub fn parse_usd(input: &str) -> Result<i64> {
     }
     Ok(micros)
 }
+
+/// 1_200_000 gives "$1.20". Smaller parts than a cent are shown in full.
+pub fn usd(micro: i64) -> String {
+    let sign = if micro < 0 { "-" } else { "" };
+    let value = micro.unsigned_abs();
+    let whole = value / 1_000_000;
+    let frac = value % 1_000_000;
+    if frac.is_multiple_of(10_000) {
+        format!("${sign}{whole}.{:02}", frac / 10_000)
+    } else {
+        format!("${sign}{whole}.{frac:06}")
+    }
+}

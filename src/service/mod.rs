@@ -4,6 +4,7 @@ pub mod bets;
 mod blocked;
 pub mod contacts;
 pub mod leads;
+pub mod plans;
 pub mod profiles;
 pub mod requests;
 pub mod today;
@@ -12,18 +13,19 @@ pub mod undo;
 pub use bets::*;
 pub use contacts::*;
 pub use leads::*;
+pub use plans::*;
 pub use profiles::*;
 pub use requests::*;
 pub use today::*;
 pub use undo::*;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use jiff::Timestamp;
 use jiff::ToSpan;
 use jiff::civil::{Date, Weekday};
 use jiff::tz::TimeZone;
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -74,7 +76,7 @@ pub(crate) fn profile_or_err(conn: &Connection, id: i64) -> crate::Result<Profil
 }
 
 pub(crate) fn campaign_or_err(conn: &Connection, id: i64) -> crate::Result<Campaign> {
-    profile_store::campaign(conn, id)?.ok_or_else(|| not_found("bet"))
+    profile_store::campaign(conn, id)?.ok_or_else(|| not_found("campaign"))
 }
 
 pub(crate) fn person_or_err(conn: &Connection, id: i64) -> crate::Result<Person> {
@@ -467,28 +469,39 @@ pub(crate) fn busy_colleague(
     }
 }
 
-pub(crate) fn other_profile_warning(
-    conn: &Connection,
-    profile_id: i64,
-    domain: Option<&str>,
-) -> crate::Result<Option<String>> {
-    let Some(domain) = domain else {
-        return Ok(None);
-    };
-    if rules::is_shared_domain(domain) {
-        return Ok(None);
-    }
-    let count: i64 = conn.query_row(
-        "SELECT count(*) FROM leads l
+/// The domains of companies that another profile is already talking to.
+fn busy_elsewhere(conn: &Connection, profile_id: i64) -> crate::Result<HashSet<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT co.domain FROM leads l
          JOIN campaigns c ON c.id = l.campaign_id
          JOIN people p ON p.id = l.person_id
          JOIN companies co ON co.id = p.company_id
-         WHERE c.profile_id != ?1 AND co.domain = ?2
+         WHERE c.profile_id != ?1 AND co.domain IS NOT NULL
            AND l.status IN ('ready','waiting','replied','meeting','snoozed')",
-        params![profile_id, domain],
-        |r| r.get(0),
     )?;
-    Ok((count > 0).then(|| "Another profile is already talking to this company.".to_string()))
+    let rows = stmt.query_map([profile_id], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn other_profile_warning(busy: &HashSet<String>, domain: Option<&str>) -> Option<String> {
+    domain
+        .filter(|domain| !rules::is_shared_domain(domain) && busy.contains(*domain))
+        .map(|_| "Another profile is already talking to this company.".to_string())
+}
+
+/// What every lead view of one profile needs, read once.
+pub(crate) struct LeadData {
+    pub blocked: Blocked,
+    busy: HashSet<String>,
+}
+
+impl LeadData {
+    pub fn load(conn: &Connection, profile_id: i64) -> crate::Result<LeadData> {
+        Ok(LeadData {
+            blocked: Blocked::load(conn)?,
+            busy: busy_elsewhere(conn, profile_id)?,
+        })
+    }
 }
 
 fn visible_event(event: &Event) -> bool {
@@ -571,7 +584,7 @@ pub(crate) fn history_item(
         EventKind::Fit => "Fit updated",
         EventKind::OptOut => "They opted out",
         EventKind::OptOutCorrected => "Opt-out corrected",
-        EventKind::Bet => "Bet changed",
+        EventKind::Bet => "Campaign changed",
         EventKind::Budget => "Budget approved",
         EventKind::Note => "Note",
     }
@@ -618,7 +631,8 @@ pub(crate) fn person_history(conn: &Connection, person_id: i64) -> crate::Result
 
 pub(crate) fn view_lead(conn: &Connection, lead_id: i64, today: Date) -> crate::Result<LeadView> {
     let lead = lead_or_err(conn, lead_id)?;
-    view_lead_for(conn, &lead, today, &Blocked::load(conn)?)
+    let profile_id = campaign_or_err(conn, lead.campaign_id)?.profile_id;
+    view_lead_for(conn, &lead, today, &LeadData::load(conn, profile_id)?)
 }
 
 pub fn lead(s: &mut Store, lead_id: i64, today: Date) -> crate::Result<LeadView> {
@@ -635,7 +649,7 @@ pub fn lead_list(
 ) -> crate::Result<Vec<LeadView>> {
     let conn = s.read();
     profile_or_err(conn, profile)?;
-    let blocked = Blocked::load(conn)?;
+    let data = LeadData::load(conn, profile)?;
     let mut views = Vec::new();
     for lead in lead_store::leads(conn, profile)? {
         if status.is_some_and(|wanted| lead.status != wanted)
@@ -643,7 +657,7 @@ pub fn lead_list(
         {
             continue;
         }
-        views.push(view_lead_for(conn, &lead, today, &blocked)?);
+        views.push(view_lead_for(conn, &lead, today, &data)?);
     }
     Ok(views)
 }
@@ -652,7 +666,7 @@ pub(crate) fn view_lead_for(
     conn: &Connection,
     lead: &Lead,
     today: Date,
-    blocked: &Blocked,
+    data: &LeadData,
 ) -> crate::Result<LeadView> {
     let campaign = campaign_or_err(conn, lead.campaign_id)?;
     let profile = profile_or_err(conn, campaign.profile_id)?;
@@ -685,7 +699,7 @@ pub(crate) fn view_lead_for(
         rules,
         &profile,
         colleague.as_deref(),
-        blocked.person(&person, &routes, company.as_ref())?,
+        data.blocked.person(&person, &routes, company.as_ref())?,
     );
     let chosen_id = usable.map(|route| route.id);
     let email = usable.map(|route| route.value.clone());
@@ -765,6 +779,15 @@ pub(crate) fn view_lead_for(
         item.text = shorten_history(&item.text);
         history.push(item);
     }
+    let (industry, size, domain) = company
+        .map(|company| (company.industry, company.size, company.domain))
+        .unwrap_or_default();
+    let warning = other_profile_warning(&data.busy, domain.as_deref());
+    let why_person = if lead.why_person.trim().is_empty() {
+        lead.fit_reason.clone()
+    } else {
+        lead.why_person.clone()
+    };
     let mut routes = routes;
     if let Some(chosen) = chosen_id
         && let Some(position) = routes.iter().position(|route| route.id == chosen)
@@ -791,8 +814,16 @@ pub(crate) fn view_lead_for(
         missing,
         fit: lead.fit,
         fit_reason: lead.fit_reason.clone(),
-        why_person: lead.why_person.clone(),
+        why_person,
         guess: lead.guess.clone(),
+        industry,
+        size,
+        domain,
+        source_label: person.source_label,
+        source_url: person.source_url,
+        found_on: person.found_on,
+        signals,
+        warning,
         signal,
         reason_now,
         email,
@@ -835,7 +866,8 @@ pub(crate) fn view_contact(conn: &Connection, person_id: i64) -> crate::Result<C
         _ => None,
     };
     let domain = company.as_ref().and_then(|c| c.domain.clone());
-    let warning = other_profile_warning(conn, person.profile_id, domain.as_deref())?;
+    let warning =
+        other_profile_warning(&busy_elsewhere(conn, person.profile_id)?, domain.as_deref());
     let mut leads = Vec::new();
     let mut ordered: Vec<&Lead> = person_leads.iter().collect();
     ordered.sort_by(|a, b| {
@@ -969,7 +1001,8 @@ pub(crate) fn budget_view(
         approved_micro: budget.limit_micro,
         charged_micro: charged,
         reserved_micro: reserved,
-        left_micro: budget.limit_micro - charged - reserved,
+        // An ended plan leaves the budget at what was charged, whatever is still reserved.
+        left_micro: (budget.limit_micro - charged - reserved).max(0),
     }))
 }
 

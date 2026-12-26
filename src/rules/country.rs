@@ -49,7 +49,7 @@ pub enum Permission {
 /// Used when a person agreed to email but their country has no rule.
 const DEFAULT_LINES: [&str; 3] = [
     "{postal_address}",
-    "I found your details here: {source}.",
+    "I found your details on {source}.",
     "If you would rather not hear from me, reply \"no thanks\" and I will not write again.",
 ];
 
@@ -226,7 +226,7 @@ mod tests {
             footer(None, "Alex Sample", ADDRESS, "Company news"),
             [
                 "Alex Sample, 1 Sample Street, Dublin, Ireland",
-                "I found your details here: Company news.",
+                "I found your details on Company news.",
                 "If you would rather not hear from me, reply \"no thanks\" and I will not write again.",
             ]
         );

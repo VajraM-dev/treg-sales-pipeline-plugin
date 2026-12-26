@@ -39,6 +39,19 @@ fn every_help_page_has_an_example() {
         &["profile", "create", "--help"],
         &["profile", "update", "--help"],
         &["profile", "switch", "--help"],
+        &["plan", "--help"],
+        &["plan", "show", "--help"],
+        &["plan", "create", "--help"],
+        &["plan", "approve", "--help"],
+        &["plan", "wait", "--help"],
+        &["plan", "allocate", "--help"],
+        &["plan", "step", "--help"],
+        &["plan", "note", "--help"],
+        &["plan", "finish", "--help"],
+        &["plan", "stop", "--help"],
+        &["campaign", "--help"],
+        &["campaign", "companies", "--help"],
+        &["campaign", "check", "--help"],
         &["bet", "--help"],
         &["bet", "list", "--help"],
         &["bet", "show", "--help"],
@@ -280,6 +293,11 @@ fn no_command_waits_for_typed_input_without_a_terminal() {
     assert_eq!(value["error"]["code"], "needs_person");
 
     let output = run(home.path(), &["--json", "budget", "approve", "1", "3.00"]);
+    assert_eq!(code(&output), 3);
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["error"]["code"], "needs_person");
+
+    let output = run(home.path(), &["--json", "plan", "approve", "10"]);
     assert_eq!(code(&output), 3);
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["error"]["code"], "needs_person");

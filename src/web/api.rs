@@ -17,7 +17,7 @@ use super::{AppState, auth, failure_response, lock_store};
 use crate::Result;
 use crate::cli::output::Output;
 use crate::error::{Error, Kind};
-use crate::model::{CampaignState, ContactFilter, Detail, NewRequest, Status};
+use crate::model::{CampaignState, ContactFilter, Detail, NewRequest, Scope, Status};
 use crate::service;
 use crate::store::profiles;
 
@@ -45,6 +45,9 @@ pub fn routes() -> Router<AppState> {
         .route("/api/contacts/{id}/bounce", post(post_contact_bounce))
         .route("/api/bets/{id}/start", post(post_bet_start))
         .route("/api/bets/{id}/stop", post(post_bet_stop))
+        .route("/api/plan", get(get_plan))
+        .route("/api/plan/{id}/approve", post(post_plan_approve))
+        .route("/api/plan/{id}/stop", post(post_plan_stop))
         .route("/api/undo", post(post_undo))
         .route("/api/requests", post(post_request))
         .route("/api/export.xlsx", get(get_export))
@@ -144,6 +147,11 @@ struct BounceBody {
 #[derive(Deserialize)]
 struct StartBody {
     budget_usd: String,
+}
+
+#[derive(Deserialize)]
+struct ExportQuery {
+    only: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -447,6 +455,48 @@ async fn post_bet_stop(
     })())
 }
 
+async fn get_plan(State(state): State<AppState>) -> Response {
+    respond((|| {
+        let mut store = lock_store(&state)?;
+        let profile = current_profile(&store)?;
+        service::plan(&mut store, profile)
+    })())
+}
+
+async fn post_plan_approve(
+    State(state): State<AppState>,
+    id: std::result::Result<Path<i64>, PathRejection>,
+    body: std::result::Result<Json<StartBody>, JsonRejection>,
+) -> Response {
+    let id = match parse_id(id) {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let body = match parse_body(body) {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    respond((|| {
+        let micro = crate::rules::parse_usd(&body.budget_usd)?;
+        let mut store = lock_store(&state)?;
+        service::approve_plan(&mut store, id, micro, "dashboard")
+    })())
+}
+
+async fn post_plan_stop(
+    State(state): State<AppState>,
+    id: std::result::Result<Path<i64>, PathRejection>,
+) -> Response {
+    let id = match parse_id(id) {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    respond((|| {
+        let mut store = lock_store(&state)?;
+        service::stop_plan(&mut store, id)
+    })())
+}
+
 async fn post_undo(State(state): State<AppState>) -> Response {
     respond((|| {
         let mut store = lock_store(&state)?;
@@ -474,11 +524,16 @@ async fn post_request(
     })())
 }
 
-async fn get_export(State(state): State<AppState>) -> Response {
+async fn get_export(
+    State(state): State<AppState>,
+    query: std::result::Result<Query<ExportQuery>, QueryRejection>,
+) -> Response {
     let result = (|| {
-        let store = lock_store(&state)?;
+        let Query(query) = query.map_err(|_| usage("The export could not be read."))?;
+        let scope = query.only.map_or(Ok(Scope::All), |only| only.parse())?;
+        let mut store = lock_store(&state)?;
         let profile = current_profile(&store)?;
-        crate::export::workbook(&store, profile)
+        crate::export::workbook(&mut store, profile, scope)
     })();
     match result {
         Ok(bytes) => {

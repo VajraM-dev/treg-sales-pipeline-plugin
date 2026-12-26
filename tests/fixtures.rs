@@ -16,6 +16,7 @@ fn fixtures_match_views() {
     same::<StateView>("state");
     same::<TodayView>("today");
     same::<BoardView>("board");
+    same::<PlanView>("plan");
     same::<BetsView>("bets");
     same::<ContactsView>("contacts");
     same::<ContactView>("contact");

@@ -171,6 +171,8 @@ async fn requests_without_every_proof_are_refused() {
     ];
     for (name, headers, expected) in &writes {
         for (method, path) in [
+            ("POST", "/api/plan/1/approve"),
+            ("POST", "/api/plan/1/stop"),
             ("POST", optout.as_str()),
             ("DELETE", &person),
             ("POST", "/api/launch"),
@@ -184,7 +186,13 @@ async fn requests_without_every_proof_are_refused() {
         } else {
             *expected
         };
-        for path in ["/api/state", "/api/contacts", "/api/export.xlsx"] {
+        for path in [
+            "/api/state",
+            "/api/contacts",
+            "/api/plan",
+            "/api/export.xlsx",
+            "/api/export.xlsx?only=today",
+        ] {
             let (status, ..) = send(&site.app, "GET", path, headers, "").await;
             assert_eq!(status.as_u16(), read, "GET {path}, {name}");
         }
@@ -318,4 +326,66 @@ async fn a_request_cannot_approve_a_budget_or_mark_sent() {
         );
     }
     assert_eq!(site.rows(), before);
+}
+
+#[tokio::test]
+async fn a_person_approves_and_stops_a_plan_in_the_dashboard() {
+    let site = site().await;
+    let get = async |path: &str| -> (StatusCode, HeaderMap, Vec<u8>) {
+        send(&site.app, "GET", path, &site.headers(), "").await
+    };
+    let plan = async || -> Value {
+        let (status, _, body) = get("/api/plan").await;
+        assert_eq!(status, StatusCode::OK);
+        serde_json::from_slice::<Value>(&body).unwrap()["data"].clone()
+    };
+    assert_eq!(plan().await, Value::Null);
+    let id = {
+        let mut s = site.store.lock().unwrap();
+        let new = sales_pipeline::model::NewPlan {
+            campaigns: vec![site.bet],
+            suggested_usd: "10".into(),
+        };
+        service::create_plan(&mut s, 1, new).unwrap().plan_id
+    };
+    assert_eq!(plan().await["state"], "draft");
+
+    let before = site.rows();
+    let approve = format!("/api/plan/{id}/approve");
+    for body in [
+        json!({}),
+        json!({"budget_usd": "0"}),
+        json!({"budget_usd": "-1"}),
+    ] {
+        assert_eq!(site.post(&approve, &body).await, StatusCode::BAD_REQUEST);
+    }
+    let start = format!("/api/bets/{}/start", site.bet);
+    let budget = json!({"budget_usd": "5"});
+    assert_eq!(site.post(&start, &budget).await, StatusCode::BAD_REQUEST);
+    assert_eq!(site.rows(), before);
+    assert_eq!(
+        site.post("/api/plan/99/approve", &budget).await,
+        StatusCode::NOT_FOUND
+    );
+
+    assert_eq!(site.post(&approve, &budget).await, StatusCode::OK);
+    let view = plan().await;
+    assert_eq!(
+        (&view["state"], &view["limit_micro"]),
+        (&json!("approved"), &json!(5_000_000))
+    );
+    let stop = format!("/api/plan/{id}/stop");
+    assert_eq!(site.post(&stop, &json!({})).await, StatusCode::OK);
+    assert_eq!(plan().await["state"], "stopped");
+
+    for (query, expected) in [
+        ("", 200),
+        ("?only=today", 200),
+        ("?only=pipeline", 200),
+        ("?only=x", 400),
+    ] {
+        let (status, headers, _) = get(&format!("/api/export.xlsx{query}")).await;
+        assert_eq!(status.as_u16(), expected, "{query}");
+        assert_eq!(headers.contains_key("content-disposition"), expected == 200);
+    }
 }

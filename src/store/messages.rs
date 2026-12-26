@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
+use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::Result;
@@ -50,6 +51,17 @@ pub fn last_sent(conn: &Connection, profile_id: i64) -> Result<HashMap<i64, Time
     )?;
     let rows = stmt.query_map([profile_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// How many first messages were sent on one day.
+pub fn first_sent_on(conn: &Connection, profile_id: i64, day: Date) -> Result<u32> {
+    Ok(conn.query_row(
+        "SELECT count(*) FROM messages m JOIN leads l ON l.id = m.lead_id
+         JOIN campaigns c ON c.id = l.campaign_id
+         WHERE m.kind = 'first' AND substr(m.sent_at, 1, 10) = ?2 AND c.profile_id = ?1",
+        params![profile_id, day],
+        |r| r.get(0),
+    )?)
 }
 
 pub fn message(conn: &Connection, id: i64) -> Result<Option<Message>> {

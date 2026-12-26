@@ -12,11 +12,11 @@ use sha2::{Digest, Sha256};
 
 use crate::model::{
     Campaign, CampaignState, CheckResult, Company, EventKind, Fit, Lead, Lookup, LookupState,
-    Person, Route, RouteKind, Signal, Status, SuppressionKind,
+    Person, PlanState, Route, RouteKind, Signal, Status, SuppressionKind,
 };
 use crate::rules::{is_shared_domain, normalize_domain, parse_usd, url_host};
 use crate::service::{Blocked, company_of};
-use crate::store::{Store, contacts, leads as lead_store, lookups, suppression};
+use crate::store::{Store, contacts, leads as lead_store, lookups, plans, suppression};
 use crate::treg::{Method, Price, Treg};
 use crate::{Error, Kind, Result};
 
@@ -90,7 +90,7 @@ fn budget_missing() -> Error {
     Error::new(
         Kind::NeedsPerson,
         "budget_missing",
-        "Approve a budget for this bet first.",
+        "Approve a budget for this campaign first.",
     )
 }
 
@@ -126,7 +126,7 @@ fn bet_stopped(report: &RunReport) -> Error {
         Kind::Usage,
         "usage",
         format!(
-            "The bet was stopped. This run saved {} results so far, which are kept.",
+            "The campaign was stopped. This run saved {} results so far, which are kept.",
             report.saved
         ),
     )
@@ -303,10 +303,15 @@ pub fn run_from(
     if rows == 0 {
         return Err(usage("A lookup must allow at least one row."));
     }
-    let campaign = crate::store::profiles::campaign(s.read(), campaign_id)?
-        .ok_or_else(|| Error::new(Kind::Failure, "not_found", "That bet could not be found."))?;
+    let campaign = crate::store::profiles::campaign(s.read(), campaign_id)?.ok_or_else(|| {
+        Error::new(
+            Kind::Failure,
+            "not_found",
+            "That campaign could not be found.",
+        )
+    })?;
     if campaign.state != CampaignState::Running {
-        return Err(usage("Start the bet first."));
+        return Err(usage("Start the campaign first."));
     }
     if lookups::latest_budget(s.read(), campaign_id)?.is_none() {
         return Err(budget_missing());
@@ -401,12 +406,17 @@ fn targets_for_step(
     report: &mut RunReport,
 ) -> Result<Vec<Target>> {
     let blocked = Blocked::load(conn)?;
+    let fits = contacts::company_fits(conn, campaign.id)?;
     match step.for_each.as_str() {
         "bet" => Ok(vec![Target::Bet]),
         "company" => {
+            // A plan pays only for companies that were checked and fit.
+            let checked_only = plans::open_plan_of(conn, campaign.id)?
+                .is_some_and(|plan| plan.state == PlanState::Approved);
             let mut targets = Vec::new();
             for company in contacts::campaign_companies(conn, campaign.id)? {
-                if blocked.company(Some(&company.name), company.domain.as_deref())? {
+                let fits = fits.get(&company.id).copied().unwrap_or(!checked_only);
+                if !fits || blocked.company(Some(&company.name), company.domain.as_deref())? {
                     report.skipped = report.skipped.saturating_add(1);
                     continue;
                 }
@@ -454,7 +464,13 @@ fn targets_for_step(
                     email,
                     routes,
                 };
-                if blocked.person(&target.person, &target.routes, target.company.as_ref())? {
+                let not_a_fit = target
+                    .company
+                    .as_ref()
+                    .is_some_and(|company| fits.get(&company.id) == Some(&false));
+                if not_a_fit
+                    || blocked.person(&target.person, &target.routes, target.company.as_ref())?
+                {
                     report.skipped = report.skipped.saturating_add(1);
                     continue;
                 }
@@ -494,6 +510,10 @@ fn placeholder(key: &str, campaign: &Campaign, target: &Target) -> Option<String
             }
         }
         "company.name" => target.company().map(|company| company.name.clone()),
+        "company.country" => target
+            .company()
+            .map(|company| company.country.clone())
+            .filter(|country| !country.trim().is_empty()),
         "company.domain" => target.company().and_then(|company| company.domain.clone()),
         "person.name" => target.person().map(|person| person.name.clone()),
         "person.email" => target.email().map(str::to_string),
@@ -588,6 +608,8 @@ fn render_value(
     }
 }
 
+const COMPANY_COUNTRY: &str = "{company.country}";
+
 fn render_body(
     step: &StepDef,
     campaign: &Campaign,
@@ -597,6 +619,10 @@ fn render_body(
     let fields = step.body.as_object()?;
     let mut out = serde_json::Map::new();
     for (name, value) in fields {
+        // Not every company has a known country, and the lookup works without it.
+        if value == COMPANY_COUNTRY && placeholder("company.country", campaign, target).is_none() {
+            continue;
+        }
         out.insert(name.clone(), render_value(value, campaign, target, method)?);
     }
     Some(Value::Object(out))
@@ -1081,13 +1107,7 @@ fn save_result(
                     RowOutcome::Unmapped
                 }
             }
-            Save::Person => {
-                if save_person(tx, step, info.campaign, target, row, info.today)? {
-                    RowOutcome::Saved
-                } else {
-                    RowOutcome::Unmapped
-                }
-            }
+            Save::Person => save_person(tx, step, info.campaign, target, row, info.today)?,
             Save::Email | Save::EmailCheck => RowOutcome::Saved,
         };
         match row_outcome {
@@ -1263,6 +1283,17 @@ fn check_result(text: &str) -> CheckResult {
     }
 }
 
+/// True when the country is known and is not one of the campaign's.
+fn other_country(campaign: &Campaign, country: &str) -> bool {
+    let country = country_name(country);
+    !country.is_empty()
+        && !campaign.countries.is_empty()
+        && !campaign
+            .countries
+            .iter()
+            .any(|wanted| country_name(wanted).eq_ignore_ascii_case(&country))
+}
+
 fn save_company(
     tx: &Transaction,
     step: &StepDef,
@@ -1296,11 +1327,7 @@ fn save_company(
     let country = optional_str(row, &step.map, "country")
         .map(|value| country_name(&value))
         .unwrap_or_default();
-    let wanted = |bet: &String| country_name(bet).eq_ignore_ascii_case(&country);
-    if !country.is_empty()
-        && !campaign.countries.is_empty()
-        && !campaign.countries.iter().any(wanted)
-    {
+    if other_country(campaign, &country) {
         return Ok(RowOutcome::Skipped);
     }
     let known = contacts::match_company(tx, campaign.profile_id, &name, domain.as_deref())?;
@@ -1379,16 +1406,16 @@ fn save_person(
     target: &Target,
     row: &Value,
     today: Date,
-) -> Result<bool> {
+) -> Result<RowOutcome> {
     let Some(name) = required_str(row, &step.map, "name") else {
-        return Ok(false);
+        return Ok(RowOutcome::Unmapped);
     };
     // A provider can answer with people from other companies.
     let employer = optional_str(row, &step.map, "company_domain")
         .and_then(|domain| normalize_domain(&domain).ok());
     let target_domain = target.company().and_then(|company| company.domain.as_ref());
     if employer.is_some() && target_domain.is_some() && employer.as_ref() != target_domain {
-        return Ok(false);
+        return Ok(RowOutcome::Unmapped);
     }
     let role = optional_str(row, &step.map, "role").unwrap_or_default();
     let (place_city, place_country) =
@@ -1404,6 +1431,13 @@ fn save_person(
         Some(company) => contacts::person_in_company(tx, company.id, &name)?,
         None => None,
     };
+    let known_country = match &existing {
+        Some(person) if country.is_empty() => &person.country,
+        _ => &country,
+    };
+    if other_country(campaign, known_country) {
+        return Ok(RowOutcome::Skipped);
+    }
     let mut is_new = false;
     let person_id = match existing {
         Some(mut person) => {
@@ -1492,7 +1526,7 @@ fn save_person(
             None,
         )?;
     }
-    Ok(true)
+    Ok(RowOutcome::Saved)
 }
 
 fn source_label_for(url: &str) -> String {
@@ -2095,7 +2129,7 @@ mod tests {
         let fake = Fake::constant();
         let error = run(&mut s, &fake, "emails", bet, 5).unwrap_err();
         assert_eq!(error.code, "usage");
-        assert_eq!(error.message, "Start the bet first.");
+        assert_eq!(error.message, "Start the campaign first.");
         assert_eq!(fake.call_count(), 0);
 
         let (_dir, mut s) = db();

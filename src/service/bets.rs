@@ -3,7 +3,7 @@ use jiff::civil::Date;
 use crate::Result;
 use crate::error::{Error, Kind};
 use crate::model::*;
-use crate::store::{Store, lookups, profiles};
+use crate::store::{Store, lookups, plans, profiles};
 
 use super::{bet_view, budget_view, campaign_or_err, now, profile_or_err, record_event, usage};
 
@@ -32,6 +32,11 @@ pub fn approve_budget(
     }
     s.write(|tx| {
         let campaign = campaign_or_err(tx, campaign_id)?;
+        if plans::open_plan_of(tx, campaign_id)?.is_some() {
+            return Err(usage(
+                "This campaign is part of a plan. Change the plan's budget instead.",
+            ));
+        }
         lookups::insert_budget(
             tx,
             &Budget {
@@ -60,12 +65,12 @@ pub fn approve_budget(
 pub fn create_bet(s: &mut Store, profile: i64, new: NewBet) -> Result<BetView> {
     let title = new.title.trim().to_string();
     if title.is_empty() {
-        return Err(usage("Enter a title for the bet."));
+        return Err(usage("Enter a title for the campaign."));
     }
     s.write(|tx| {
         profile_or_err(tx, profile)?;
         if profiles::campaign_by_title(tx, profile, &title)?.is_some() {
-            return Err(usage("A bet with that title already exists."));
+            return Err(usage("A campaign with that title already exists."));
         }
         let campaign = Campaign {
             id: 0,
@@ -89,7 +94,7 @@ pub fn create_bet(s: &mut Store, profile: i64, new: NewBet) -> Result<BetView> {
             None,
             None,
             EventKind::Bet,
-            "Created a bet.",
+            "Created a campaign.",
             None,
         )?;
         let saved = campaign_or_err(tx, id)?;
@@ -101,14 +106,14 @@ pub fn create_bet(s: &mut Store, profile: i64, new: NewBet) -> Result<BetView> {
 pub fn update_bet(s: &mut Store, campaign_id: i64, new: NewBet) -> Result<BetView> {
     let title = new.title.trim().to_string();
     if title.is_empty() {
-        return Err(usage("Enter a title for the bet."));
+        return Err(usage("Enter a title for the campaign."));
     }
     s.write(|tx| {
         let old = campaign_or_err(tx, campaign_id)?;
         if profiles::campaign_by_title(tx, old.profile_id, &title)?
             .is_some_and(|other| other.id != campaign_id)
         {
-            return Err(usage("A bet with that title already exists."));
+            return Err(usage("A campaign with that title already exists."));
         }
         let campaign = Campaign {
             title,
@@ -128,7 +133,7 @@ pub fn update_bet(s: &mut Store, campaign_id: i64, new: NewBet) -> Result<BetVie
             None,
             None,
             EventKind::Bet,
-            "Changed a bet.",
+            "Changed a campaign.",
             None,
         )?;
         bet_view(tx, &campaign)
@@ -143,15 +148,15 @@ pub fn set_bet_state(s: &mut Store, campaign_id: i64, state: CampaignState) -> R
             return Err(Error::new(
                 Kind::NeedsPerson,
                 "budget_missing",
-                "Approve a budget before starting this bet.",
+                "Approve a budget before starting this campaign.",
             ));
         }
         campaign.state = state;
         profiles::update_campaign(tx, &campaign)?;
         let text = match state {
-            CampaignState::Suggested => "Bet suggested.",
-            CampaignState::Running => "Bet started.",
-            CampaignState::Stopped => "Bet stopped.",
+            CampaignState::Suggested => "Campaign suggested.",
+            CampaignState::Running => "Campaign started.",
+            CampaignState::Stopped => "Campaign stopped.",
         };
         record_event(
             tx,
