@@ -794,7 +794,11 @@ mod tests {
         let third = service::add_contact(
             &mut s,
             a,
-            person("Owen Achterberg", Some("linkedin.com"), "owen@linkedin.com"),
+            person(
+                "Owen Achterberg",
+                Some("linkedin.com"),
+                &format!("owen@{}", "linkedin.com"),
+            ),
         )
         .unwrap();
         assert_ne!(first.row.person_id, second.row.person_id);

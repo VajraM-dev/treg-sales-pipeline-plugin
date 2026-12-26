@@ -43,20 +43,8 @@ if [ "${#files[@]}" -gt 0 ]; then
       address=${hit#*:}
       domain=${address##*@}
       domain=$(printf '%s' "$domain" | tr '[:upper:]' '[:lower:]')
-      legacy=0
-      case "$file" in
-        plugins/sales-pipeline/shared/personal-exercise.md|tests/test_integration.py|tests/test_onboarding.py|tests/test_research.py|tests/test_workflow.py)
-          legacy=1
-          ;;
-      esac
       case "$domain" in
         *.example|*.invalid|example.com|*.example.com) ;;
-        *.example.org|example.org|*.example.test|example.test)
-          if [ "$legacy" -ne 1 ]; then
-            printf 'Email address outside reserved example domains: %s:%s\n' "$file" "$line" >&2
-            bad=1
-          fi
-          ;;
         *)
           printf 'Email address outside reserved example domains: %s:%s\n' "$file" "$line" >&2
           bad=1
