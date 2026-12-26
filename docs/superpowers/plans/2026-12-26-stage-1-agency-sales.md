@@ -545,6 +545,7 @@ DeepSeek may not edit these files. Write them before Wave 1. Each row is at leas
 
 - [ ] Implement every `service` function. Each change writes one event in the same transaction, with `before_json` when it can be undone.
 - [ ] `today` runs `sweep` on the profile's leads first.
+- [ ] The address shown and copied for a lead is always the one from `rules::usable_email`, never simply the first one.
 - [ ] Contacts filters: all, contacted, never contacted, not a fit, do not contact. Search covers name, role, company, industry, place and bet title. People never contacted and found over 12 months ago carry a `suggest_delete` flag.
 - [ ] `use_in_bet` also links the person's company to the bet, once.
 - [ ] Adding a contact checks do-not-contact entries first. A warning, not an error, is returned when another profile has an active lead at the same domain.
