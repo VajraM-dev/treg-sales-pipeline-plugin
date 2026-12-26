@@ -584,6 +584,7 @@ function planLine(plan) {
   if (!step) return `All ${plan.steps.length} steps of the plan are done. ${money}`;
   const title = step.title.charAt(0).toLowerCase() + step.title.slice(1);
   const where = `step ${step.number} of ${plan.steps.length}, ${title}. ${money}`;
+  if (S.state && S.state.agent === 'away') return `Claude is not working right now. Ask it to continue the plan: ${where}`;
   return step.state === 'doing' ? `Claude is working: ${where}` : `Plan approved. Next is ${where}`;
 }
 

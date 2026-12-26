@@ -1043,6 +1043,13 @@ test('a reload does not swallow a click on Approve', async ({ page, app }) => {
   await expect.poll(() => posted(app, '/api/plan/1/approve').map(r => r.body)).toEqual([{ budget_usd: '4.00' }]);
 });
 
+test('Today says when Claude stopped working on the plan', async ({ page, app }) => {
+  setPlan(app, 'approved');
+  app.db.state.agent = 'away';
+  await open(page, app);
+  await expect(page.locator('#notice')).toContainText('Claude is not working right now. Ask it to continue the plan: step 3 of 5');
+});
+
 test('Today shows what Claude is doing, with a link to the plan', async ({ page, app }) => {
   setPlan(app, 'approved');
   await open(page, app);
