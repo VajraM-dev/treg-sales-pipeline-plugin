@@ -148,7 +148,7 @@ The same guards as the other routes apply.
 
 ## Left to do
 
-- **Before publishing 2.0.0** (each step needs the user's approval): turn on immutable releases and protection for `v*` tags on GitHub; tag `v2.0.0-beta.1` (the version in `Cargo.toml` must match) and try install, update and uninstall from the real download on Windows; ask someone with a Mac to try it; pin the release checksums in the `setup` skill; merge to `main` and publish.
+- **After publishing 2.0.0** (each step needs the user's approval): turn on immutable releases and protection for `v*` tags on GitHub; try install, update and uninstall from the real download on Windows; ask someone with a Mac to try it; pin the release checksums in the `setup` skill.
 - **Not tried yet:** a whole plan with real Treg lookups and the three subagents working together; the Codex path with subagent steps done inline.
 - **Later stages:** music releases (Stage 2) and market studies (Stage 3), as in the design.
 

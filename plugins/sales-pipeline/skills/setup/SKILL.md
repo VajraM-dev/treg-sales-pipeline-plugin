@@ -32,8 +32,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
 
 Download into a new temporary folder. If the checksum does not match, stop and tell the user.
 
-Version 2.0.0 is not published yet, so the download fails until it is. Until then, build it from a copy of
-the repository, after telling the user. It needs Rust 1.92 or later:
+If there is no download for this computer, build it from a copy of the repository, after telling the user.
+It needs Rust 1.92 or later:
 
 ```sh
 cargo install --path <repository> --locked --bin pipeline

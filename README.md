@@ -4,9 +4,6 @@ Find the right people to contact, say something relevant, follow up, and learn w
 conversations. Claude Code or Codex does the research and writing. A local dashboard lets you read the
 results and act on them. It never sends anything: you copy each message and send it yourself.
 
-**Version 2.0.0 is not published yet.** The download commands below will work once it is. Until then,
-[build it from source](#build-from-source).
-
 Country rules for cold email are guidance, not legal advice. Check them yourself before you send.
 
 ## Install
