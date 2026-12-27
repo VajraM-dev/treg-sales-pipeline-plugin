@@ -662,7 +662,8 @@ function viewNeedsRefresh(before, after) {
     lead.message ? lead.message.subject : null,
     lead.message ? lead.message.fact_text : null,
     lead.message ? lead.message.footer : null,
-    lead.checks || []
+    lead.checks || [],
+    lead.rule_note || ''
   ];
   return JSON.stringify(pick(before)) !== JSON.stringify(pick(after));
 }
@@ -805,9 +806,10 @@ function renderTodayDetail(det, lead, external) {
 
   const msg = lead.message;
   const checks = msg && lead.checks ? lead.checks : [];
+  const ruleNote = msg && lead.rule_note;
   const blockReason = messageBlockReason(lead);
   const paper = el('div', {
-    class: 'paper' + (checks.length || (msg && msg.footer && msg.footer.length) || blockReason ? ' has-foot' : '')
+    class: 'paper' + (checks.length || ruleNote || (msg && msg.footer && msg.footer.length) || blockReason ? ' has-foot' : '')
   });
   const leftLabel = lead.reply ? 'Your answer' : msg && msg.kind === 'followup' ? 'Your follow-up' : msg && msg.kind === 'answer' ? 'Your answer' : 'Your first message';
   paper.append(el('div', { class: 'to' }, el('span', {}, leftLabel), el('span', {}, 'Click the text to edit')));
@@ -907,12 +909,13 @@ function renderTodayDetail(det, lead, external) {
     for (const line of msg.footer) foot.append(el('div', {}, line));
     paper.append(foot);
   }
-  if (checks.length) {
+  if (checks.length || ruleNote) {
     const list = el('ul', {});
     for (const check of checks) list.append(el('li', {}, check));
     paper.append(el('div', { class: 'foot check-foot' },
-      el('b', {}, 'Check before you send'),
-      list,
+      checks.length > 0 && el('b', {}, 'Check before you send'),
+      checks.length > 0 && list,
+      ruleNote && el('p', { class: 'legal-note' }, `About this rule: ${ruleNote}`),
       el('p', { class: 'legal-note' }, 'Guidance, not legal advice.')
     ));
   }
@@ -1245,7 +1248,10 @@ function renderPlan() {
   else if (plan.state === 'approved') renderRunningPlan(box, plan);
   else renderEndedPlan(box, plan);
   const field = $('#plan-budget', box);
-  if (typed && field && typed.dataset.plan === field.dataset.plan) field.value = typed.value;
+  if (typed && field && typed.dataset.plan === field.dataset.plan) {
+    field.value = typed.value;
+    field.dispatchEvent(new Event('input'));
+  }
   const again = focused && document.getElementById(focused);
   if (again) again.focus();
 }
@@ -1288,6 +1294,15 @@ function renderDraftPlan(box, plan) {
     autocomplete: 'off',
     value: planUsd(plan.suggested_micro).slice(1)
   });
+  const reach = el('output', { class: 'field-note', for: 'plan-budget' });
+  const showReach = () => {
+    const count = Math.floor(Math.round(Number(input.value) * 1000000) / plan.person_micro);
+    reach.textContent = !(Number(input.value) > 0) ? ''
+      : count < 1 ? 'Our guess: probably not enough to find one person.'
+      : `Our guess: enough to find about ${count} ${count === 1 ? 'person' : 'people'} to write to.`;
+  };
+  input.addEventListener('input', showReach);
+  showReach();
   const button = el('button', { type: 'submit', class: 'btn p', id: 'plan-approve' }, 'Approve and start');
   const form = el('form', { class: 'card approve' },
     el('h2', {}, 'Your decision'),
@@ -1298,6 +1313,7 @@ function renderDraftPlan(box, plan) {
     ),
     el('label', { for: 'plan-budget' }, 'Budget in US dollars'),
     input,
+    reach,
     button,
     el('p', { class: 'field-note' }, 'Claude then runs all the steps on its own. You can stop it at any time.')
   );
@@ -1510,7 +1526,7 @@ function renderBets() {
 function budgetUsdString(bet) {
   const match = String(bet.evidence || '').match(/\$\s?([0-9]+(?:\.[0-9]{1,2})?)/);
   if (match) return match[1];
-  if (bet.budget) {
+  if (bet.budget && !bet.budget.plan_ended) {
     const minor = Math.round(bet.budget.approved_micro / 10000);
     const whole = Math.floor(minor / 100);
     const part = minor % 100;
@@ -1532,6 +1548,10 @@ function betArticle(bet) {
     left.append(el('p', { class: 'm budget' }, S.plan.state === 'draft'
       ? 'Part of the plan that waits for your approval.'
       : `Its share of the plan: ${planUsd(share.allocated_micro)}. Spent ${planUsd(share.charged_micro)}, left ${planUsd(share.left_micro)}.`));
+  } else if (bet.budget && bet.budget.plan_ended) {
+    const { charged_micro: charged, reserved_micro: reserved } = bet.budget;
+    left.append(el('p', { class: 'm budget' },
+      `Its plan has ended. Spent ${formatUsd(charged)}${reserved ? `, reserved ${formatUsd(reserved)}` : ''}.`));
   } else if (bet.budget) {
     left.append(el('p', { class: 'm budget' },
       `Approved ${formatUsd(bet.budget.approved_micro)}, spent ${formatUsd(bet.budget.charged_micro)}, ` +
@@ -2208,7 +2228,7 @@ async function undoLast() {
   try {
     const target = lastChangedLead;
     lastChangedLead = null;
-    const result = await api('POST', '/api/undo');
+    const result = await api('POST', '/api/undo', { lead_id: target });
     await refreshAfterChange();
     if (target && S.page === 'today' && todayEntries().some(x => x.lead.lead_id === target)) {
       S.selected = target;
@@ -2261,10 +2281,16 @@ function toast(text, buttons, undo) {
   showToastOnTop();
   box.classList.add('on');
   if (!list.length) {
-    S.toastTimer = setTimeout(() => {
+    // Undo needs time to notice and reach, and does not go away under the mouse or the keyboard.
+    const hide = () => {
+      if (undo && box.matches(':hover, :focus-within')) {
+        S.toastTimer = setTimeout(hide, 2000);
+        return;
+      }
       box.classList.remove('on');
       S.toastTimer = null;
-    }, 6000);
+    };
+    S.toastTimer = setTimeout(hide, undo ? 30000 : 6000);
   }
 }
 
@@ -2681,6 +2707,8 @@ async function setPage(page) {
   }
   if (page !== 'today') S.externalLead = null;
   S.page = page;
+  // On a phone the toast could cover the button that approves money.
+  if (page === 'plan') $('#toast').classList.remove('on');
   renderCurrentPage();
   try {
     const fresh = await loadPage(page);

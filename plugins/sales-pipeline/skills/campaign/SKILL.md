@@ -51,7 +51,7 @@ balance. Create the plan with `pipeline plan create`. Then tell the user, in thi
 
 - the campaigns, in one line each
 - the five steps of the plan, and that you run all of them without asking again
-- the amount, roughly how many people it can reach, and that the program cannot go over it. Half is shared equally
+- the amount, a guess at how many people it reaches (`suggested_micro` divided by `person_micro`, rounded down; say it is a guess), and that the program cannot go over it. Half is shared equally
   at first; you move the rest to what works
 - that you stop when the money is used or no good companies are left
 - that nothing is sent: they read, edit and send every message

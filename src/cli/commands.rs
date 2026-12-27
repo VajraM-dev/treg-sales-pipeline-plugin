@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::{Shell, generate};
 use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -1611,7 +1612,8 @@ fn fit_text(fit: Option<bool>) -> &'static str {
     }
 }
 
-fn render_plan(plan: Option<&PlanView>) -> String {
+/// `budget` is what the person is about to approve, instead of the suggestion.
+fn render_plan(plan: Option<&PlanView>, budget: Option<i64>) -> String {
     let Some(plan) = plan else {
         return "No plan yet. Tell Claude what you sell, to whom and where.".into();
     };
@@ -1628,6 +1630,15 @@ fn render_plan(plan: Option<&PlanView>) -> String {
         None => lines.push(format!("Suggested budget: {}.", usd(plan.suggested_micro))),
     }
     if plan.state == PlanState::Draft {
+        lines.push(
+            match budget.unwrap_or(plan.suggested_micro) / plan.person_micro.max(1) {
+                0 => "Our guess: probably not enough to find one person.".into(),
+                count => format!(
+                    "Our guess: enough to find about {count} {} to write to.",
+                    plural(u32::try_from(count).unwrap_or(u32::MAX), "person", "people")
+                ),
+            },
+        );
         lines.push("It waits for your approval. Nothing is spent before that.".into());
     }
     lines.push("\nSteps:".into());
@@ -1683,7 +1694,9 @@ fn render_plan(plan: Option<&PlanView>) -> String {
             .unwrap_or_default();
         lines.push(format!(
             "  {} {who}{}",
-            item.at.strftime("%Y-%m-%d %H:%M"),
+            item.at
+                .to_zoned_datetime(TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M"),
             item.text
         ));
     }
@@ -1694,7 +1707,7 @@ fn render_plan(plan: Option<&PlanView>) -> String {
 }
 
 fn plan_answer(view: PlanView, next: &[&str]) -> Result<Answer> {
-    let text = render_plan(Some(&view));
+    let text = render_plan(Some(&view), None);
     Answer::new(view, next, text)
 }
 
@@ -1716,7 +1729,7 @@ fn cmd_plan(command: PlanCommand) -> Result<Answer> {
     let next = &["pipeline plan show"];
     match command {
         PlanCommand::Show => {
-            let text = render_plan(current.as_ref());
+            let text = render_plan(current.as_ref(), None);
             return Answer::new(current, &["pipeline campaign list"], text);
         }
         PlanCommand::Create { campaigns, budget } => {
@@ -1744,7 +1757,7 @@ fn cmd_plan(command: PlanCommand) -> Result<Answer> {
     match command {
         PlanCommand::Show | PlanCommand::Create { .. } => unreachable!("answered above"),
         PlanCommand::Approve { .. } => {
-            println!("{}\n", clean(&render_plan(Some(&current))));
+            println!("{}\n", clean(&render_plan(Some(&current), Some(budget))));
             if !confirm(&format!("Approve up to {} for this plan?", usd(budget)))? {
                 return Err(Error::new(
                     Kind::NeedsPerson,
@@ -2176,6 +2189,9 @@ fn cmd_message(command: MessageCommand) -> Result<Answer> {
             lines.extend(message.footer.clone());
             lines.push("Checks:".to_string());
             lines.extend(view.checks.clone());
+            if !view.rule_note.is_empty() {
+                lines.push(format!("About this rule: {}", view.rule_note));
+            }
             Answer::new(message, &["pipeline message sent ID"], lines.join("\n"))
         }
         MessageCommand::Sent { lead } => {
@@ -2263,13 +2279,21 @@ fn cmd_budget(command: BudgetCommand) -> Result<Answer> {
                         "No budget has been approved for that campaign yet.",
                     )
                 })?;
-                let text = format!(
-                    "Approved {}, charged {}, reserved {}, left {}.",
-                    usd_text(budget.approved_micro),
-                    usd_text(budget.charged_micro),
-                    usd_text(budget.reserved_micro),
-                    usd_text(budget.left_micro)
-                );
+                let text = if budget.plan_ended {
+                    format!(
+                        "The plan has ended. Charged {}, reserved {}.",
+                        usd_text(budget.charged_micro),
+                        usd_text(budget.reserved_micro)
+                    )
+                } else {
+                    format!(
+                        "Approved {}, charged {}, reserved {}, left {}.",
+                        usd_text(budget.approved_micro),
+                        usd_text(budget.charged_micro),
+                        usd_text(budget.reserved_micro),
+                        usd_text(budget.left_micro)
+                    )
+                };
                 Answer::new(
                     budget,
                     &["pipeline research estimate RECIPE --campaign ID"],
@@ -3071,7 +3095,8 @@ fn menu_loop(s: &mut Store) -> Result<Answer> {
             '4' => interactive_search(),
             '5' => cmd_budget(BudgetCommand::Show { bet: None }).map(|mut answer| {
                 if plan.is_some() {
-                    answer.text = format!("{}\n\n{}", render_plan(plan.as_ref()), answer.text);
+                    answer.text =
+                        format!("{}\n\n{}", render_plan(plan.as_ref(), None), answer.text);
                 }
                 answer
             }),

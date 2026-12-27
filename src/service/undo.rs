@@ -118,9 +118,26 @@ fn take_company_back(tx: &Transaction, person: &Person, lead_id: i64) -> Result<
 
 /// Reverses the newest thing a person did in this profile and says what it was.
 pub fn undo(s: &mut Store, profile: i64) -> Result<String> {
+    undo_newest(s, profile, None)
+}
+
+/// The same for one lead. An agent can change other leads between a person's action and their Undo.
+pub fn undo_lead(s: &mut Store, profile: i64, lead_id: i64) -> Result<String> {
+    undo_newest(s, profile, Some(lead_id))
+}
+
+fn undo_newest(s: &mut Store, profile: i64, only: Option<i64>) -> Result<String> {
     s.write(|tx| {
         let mut events = lead_store::events(tx, profile)?;
         events.retain(|event| !event.undone);
+        if let Some(lead_id) = only {
+            let person = Some(lead_or_err(tx, lead_id)?.person_id);
+            // An opt-out or a bounce belongs to the person, and still stops the undo.
+            events.retain(|event| {
+                event.lead_id == Some(lead_id)
+                    || (event.person_id == person && locked_what(event).is_some())
+            });
+        }
         events.sort_by_key(|event| std::cmp::Reverse(event.id));
         let event = events
             .into_iter()
@@ -287,6 +304,42 @@ mod tests {
         .unwrap();
         let answer = service::undo(&mut s, profile).unwrap();
         assert_eq!(answer, "Closed as won: Ines Fabre");
+    }
+
+    #[test]
+    fn undo_for_one_lead_leaves_a_newer_change_to_another_lead() {
+        let (_dir, mut s, profile, _person, lead, bet) = setup();
+        service::save_message(&mut s, lead, "Mine.", "").unwrap();
+        let other = NewContact {
+            name: "Tom Okafor".into(),
+            company: "Alder Supply".into(),
+            country: "Ireland".into(),
+            role: String::new(),
+            city: String::new(),
+            domain: None,
+            industry: String::new(),
+            size: String::new(),
+            routes: vec![],
+            signals: vec![],
+            source_label: "Directory".into(),
+            source_url: "https://directory.example/team".into(),
+            found_on: TODAY,
+        };
+        let other = service::add_contact(&mut s, profile, other).unwrap();
+        let other = service::use_in_bet(&mut s, other.row.person_id, bet, TODAY)
+            .unwrap()
+            .lead_id;
+        service::save_message(&mut s, other, "From the agent.", "").unwrap();
+
+        service::undo_lead(&mut s, profile, lead).unwrap();
+        assert!(messages::draft(s.read(), lead).unwrap().is_none());
+        assert!(messages::draft(s.read(), other).unwrap().is_some());
+
+        // An opt-out belongs to the person, and still stops it.
+        service::save_message(&mut s, lead, "Mine.", "").unwrap();
+        let person = lead_store::lead(s.read(), lead).unwrap().unwrap().person_id;
+        service::opt_out(&mut s, person, TODAY).unwrap();
+        assert!(service::undo_lead(&mut s, profile, lead).is_err());
     }
 
     #[test]

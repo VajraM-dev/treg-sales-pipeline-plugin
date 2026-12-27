@@ -1079,6 +1079,11 @@ fn a_lead_without_a_usable_address_says_why_in_every_status() {
             "Missing: verified email",
         ),
         (
+            vec![route(INES, CheckResult::Invalid)],
+            "Ireland",
+            "Missing: another email address, what was found is invalid",
+        ),
+        (
             vec![no_consent],
             "Germany",
             "Germany: cold email needs consent.",
@@ -1135,7 +1140,10 @@ fn a_followup_without_a_usable_address_says_why() {
     service::mark_bounced(&mut s, ines.person, INES, TODAY).unwrap();
     service::change_status(&mut s, ines.lead, Status::Waiting, Detail::None, TODAY).unwrap();
     let view = service::lead(&mut s, ines.lead, TODAY).unwrap();
-    assert_eq!(view.missing.as_deref(), Some("Missing: verified email"));
+    assert_eq!(
+        view.missing.as_deref(),
+        Some("Missing: another email address, what was found is invalid")
+    );
     assert_eq!(view.email, None);
 }
 

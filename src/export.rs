@@ -518,6 +518,10 @@ fn everything(s: &Store, profile: i64) -> Result<Vec<u8>> {
         let charged = lookups::charged_micro(conn, campaign.id)?;
         let reserved = lookups::reserved_micro(conn, campaign.id)?;
         let (approved, left) = match budget {
+            // After its plan ended, the limit is only what was charged.
+            Some(budget) if crate::service::plans::gave_and_ended(conn, &budget)? => {
+                (String::new(), usd(0))
+            }
             Some(budget) => (
                 usd(budget.limit_micro),
                 usd((budget.limit_micro - charged - reserved).max(0)),

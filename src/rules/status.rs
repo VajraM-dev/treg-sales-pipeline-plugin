@@ -12,6 +12,8 @@ pub enum Missing {
     Fit,
     Route,
     VerifiedEmail,
+    /// Every address found was checked and is invalid.
+    ValidEmail,
     CountryConsent(String),
     CountryUnknown(String),
     Source,
@@ -23,6 +25,9 @@ fn explain(missing: &Missing) -> String {
         Missing::Fit => "Set the fit to yes or maybe first.".into(),
         Missing::Route => "Add an email address first.".into(),
         Missing::VerifiedEmail => "Add a verified email address first.".into(),
+        Missing::ValidEmail => {
+            "What was found is invalid. Add another verified email address first.".into()
+        }
         Missing::CountryConsent(country) if country.trim().is_empty() => {
             "Missing: their country".into()
         }
@@ -79,7 +84,14 @@ pub fn missing(
         .filter(|route| route.result == CheckResult::Valid)
         .collect();
     if valid.is_empty() {
-        return Some(Missing::VerifiedEmail);
+        let all_invalid = emails
+            .iter()
+            .all(|route| route.result == CheckResult::Invalid);
+        return Some(if all_invalid {
+            Missing::ValidEmail
+        } else {
+            Missing::VerifiedEmail
+        });
     }
     let usable = match usable_email(person, routes, rules) {
         Some(route) => route,

@@ -28,7 +28,8 @@
         "approved_micro": 5000000,
         "charged_micro": 3120000,
         "reserved_micro": 40000,
-        "left_micro": 1840000
+        "left_micro": 1840000,
+        "plan_ended": false
       }
     },
     {
@@ -59,7 +60,8 @@
         "approved_micro": 8000000,
         "charged_micro": 6450000,
         "reserved_micro": 0,
-        "left_micro": 1550000
+        "left_micro": 1550000,
+        "plan_ended": false
       }
     },
     {
@@ -107,7 +109,8 @@
         "approved_micro": 2000000,
         "charged_micro": 1100000,
         "reserved_micro": 0,
-        "left_micro": 900000
+        "left_micro": 900000,
+        "plan_ended": false
       }
     }
   ],

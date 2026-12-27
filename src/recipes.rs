@@ -265,6 +265,23 @@ pub fn estimate(t: &dyn Treg, recipe: &str, bet: &Campaign, rows: u32) -> Result
     Ok(estimate)
 }
 
+/// A guess at what it costs to find one person who is ready to write to: the highest price of the
+/// lookups in a plan, when every second company gives one person with a good address.
+pub fn person_cost() -> Result<i64> {
+    let file = parse_recipes(include_str!("../data/recipes.json"))?;
+    let mut sum = 0;
+    for id in ["find_companies", "find_people", "find_emails"] {
+        for step in &find_recipe(&file, id)?.steps {
+            let price = parse_usd(&step.max_usd)?;
+            sum += match step.for_each.as_str() {
+                "bet" => price / i64::from(step.rows.max(1)),
+                _ => price,
+            };
+        }
+    }
+    Ok(sum * 2)
+}
+
 /// Uses the recipes built into the program.
 pub fn run(
     s: &mut Store,

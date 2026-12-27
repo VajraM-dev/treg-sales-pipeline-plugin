@@ -513,11 +513,26 @@ async fn post_plan_stop(
     })())
 }
 
-async fn post_undo(State(state): State<AppState>) -> Response {
+#[derive(Deserialize)]
+struct UndoRequest {
+    lead_id: Option<i64>,
+}
+
+async fn post_undo(
+    State(state): State<AppState>,
+    body: std::result::Result<Json<UndoRequest>, JsonRejection>,
+) -> Response {
+    let request = match parse_body(body) {
+        Ok(request) => request,
+        Err(response) => return response,
+    };
     respond((|| {
         let mut store = lock_store(&state)?;
         let profile = current_profile(&store)?;
-        service::undo(&mut store, profile)
+        match request.lead_id {
+            Some(lead_id) => service::undo_lead(&mut store, profile, lead_id),
+            None => service::undo(&mut store, profile),
+        }
     })())
 }
 

@@ -183,6 +183,8 @@ fn a_draft_starts_and_spends_nothing() {
     let view = draft(&mut s, a, &bets);
     assert_eq!(view.state, PlanState::Draft);
     assert_eq!((view.suggested_micro, view.limit_micro), (10_000_000, None));
+    // Two companies, two searches for people and two checked addresses, at the highest prices.
+    assert_eq!(view.person_micro, 2 * (5_000 + 50_000 + 60_000));
     assert_eq!((view.left_micro, view.unallocated_micro), (0, 0));
     assert_eq!(view.steps.len(), 5);
     assert!(view.steps.iter().all(|step| step.state == StepState::Todo));
@@ -399,7 +401,12 @@ fn rule_9_an_ended_plan_spends_nothing_more() {
         assert!(
             budgets
                 .iter()
-                .all(|b| b.budget.as_ref().unwrap().left_micro <= 1)
+                .all(|b| b.budget.as_ref().unwrap().plan_ended)
+        );
+        assert!(
+            budgets
+                .iter()
+                .all(|b| b.budget.as_ref().unwrap().left_micro == 0)
         );
 
         for error in [

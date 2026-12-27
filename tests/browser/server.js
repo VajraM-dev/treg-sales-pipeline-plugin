@@ -91,6 +91,7 @@ async function start() {
       reply: null,
       message,
       checks: [],
+      rule_note: '',
       close_reason: null,
       deal_minor: null,
       deal_currency: null,

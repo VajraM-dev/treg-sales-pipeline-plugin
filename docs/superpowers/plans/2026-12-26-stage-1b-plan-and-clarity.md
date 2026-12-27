@@ -138,11 +138,18 @@ The same guards as the other routes apply.
 - The first shares are rounded down to whole cents. The menu counts the same people as Today.
 - A lookup that was held before approval and ends up cheaper frees that earlier-approved money for its campaign. This is money a person already approved.
 
+## Small issues fixed on 2026-12-27
+
+- A draft plan guesses how many people the budget reaches. `PlanView.person_micro` is the highest price of all lookups for one person, when every second company gives one.
+- On a phone, all pages fit in the top bar. Undo stays for 30 seconds, and longer while the mouse or keyboard is on it. It sends `{lead_id}` and reverses only that lead, because an agent can change others meanwhile.
+- When every address found is invalid, the missing item says so. `pipeline plan show` uses local time.
+- `LeadView.rule_note` holds the background of a country rule, apart from `checks`.
+- `BudgetView.plan_ended` is true after the plan that set the budget has ended. Campaigns then shows only what was spent, and the export leaves "Budget approved" empty.
+
 ## Left to do
 
 - **Before publishing 2.0.0** (each step needs the user's approval): turn on immutable releases and protection for `v*` tags on GitHub; tag `v2.0.0-beta.1` (the version in `Cargo.toml` must match) and try install, update and uninstall from the real download on Windows; ask someone with a Mac to try it; pin the release checksums in the `setup` skill; merge to `main` and publish.
 - **Not tried yet:** a whole plan with real Treg lookups and the three subagents working together; the Codex path with subagent steps done inline.
-- **Known small issues:** the draft plan does not estimate how many people the budget reaches; on a phone the Contacts tab is off screen until you scroll; Undo disappears after 6 seconds; an address found invalid only says "Missing: verified email"; times in `pipeline plan show` are in UTC; the notes of a country rule stand among "Check before you send"; after a plan ends, Campaigns shows the spent amount as "Approved".
 - **Later stages:** music releases (Stage 2) and market studies (Stage 3), as in the design.
 
 ## Tasks

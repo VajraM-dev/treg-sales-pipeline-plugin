@@ -60,6 +60,7 @@ test('a card dragged with the mouse changes column, and Undo puts it back', asyn
   await toast(page).getByRole('button', { name: 'Undo' }).click();
   await expect(column(page, 'ready').locator('.k', { hasText: 'Mara Lindqvist' })).toBeVisible();
   expect(posted(app, '/api/undo')).toHaveLength(1);
+  expect(posted(app, '/api/undo')[0].body.lead_id).toBeGreaterThan(0);
 });
 
 test('dragging someone who is not ready to Ready is refused', async ({ page, app }) => {
@@ -396,6 +397,7 @@ test('390 pixels wide without sideways scrolling', async ({ page, app }) => {
     expect.soft(wide, where).toEqual([]);
   };
   await fits('today');
+  await expect(page.getByRole('navigation').getByRole('button', { name: 'Contacts' })).toBeInViewport({ ratio: 1 });
   await page.getByRole('button', { name: 'Snooze' }).click();
   await fits('snooze dialog');
   await page.keyboard.press('Escape');
@@ -842,6 +844,49 @@ test('Check before you send says guidance is not legal advice', async ({ page, a
   await expect(checks.getByText('Guidance, not legal advice.', { exact: true })).toBeVisible();
 });
 
+test('the background of a country rule stands apart from the checks', async ({ page, app }) => {
+  app.db.today.followups[0].rule_note = 'Invented background.';
+  await open(page, app);
+  await page.keyboard.press('j');
+  const checks = page.locator('#today .check-foot');
+  await expect(checks.getByText('About this rule: Invented background.')).toBeVisible();
+  await expect(checks.locator('li').filter({ hasText: 'Invented background.' })).toHaveCount(0);
+});
+
+test('Undo stays for half a minute, and longer under the mouse', async ({ page, app }) => {
+  await page.clock.install();
+  await open(page, app);
+  await page.keyboard.press('x');
+  const undo = toast(page).getByRole('button', { name: 'Undo' });
+  await expect(undo).toBeVisible();
+  await page.clock.runFor(25000);
+  await expect(undo).toBeVisible();
+  await undo.hover();
+  await page.clock.runFor(10000);
+  await expect(undo).toBeVisible();
+  await page.mouse.move(0, 0);
+  await page.clock.runFor(3000);
+  await expect(undo).toBeHidden();
+});
+
+test('Undo does not cover the Plan page', async ({ page, app }) => {
+  await open(page, app);
+  await page.keyboard.press('x');
+  const undo = toast(page).getByRole('button', { name: 'Undo' });
+  await expect(undo).toBeVisible();
+  await nav(page, 'Plan');
+  await expect(undo).toBeHidden();
+});
+
+test('a campaign whose plan has ended does not call the spent money approved', async ({ page, app }) => {
+  Object.assign(app.db.bets.bets[0].budget, { approved_micro: 3120000, reserved_micro: 0, left_micro: 0, plan_ended: true });
+  await open(page, app);
+  await nav(page, 'Campaigns');
+  const first = page.locator('.bet').first();
+  await expect(first).toContainText('Its plan has ended. Spent $3.12.');
+  await expect(first).not.toContainText('Approved');
+});
+
 test('a missing text of waiting for a colleague is shown like the other reasons', async ({ page, app }) => {
   const missing = 'Waiting for Petra Nyman at the same company';
   app.db.today.followups[0].missing = missing;
@@ -922,6 +967,11 @@ test('a draft plan explains the steps and the money, and Approve sends the amoun
     'Claude then runs all the steps on its own. You can stop it at any time.'
   ]) await expect(box).toContainText(text);
   await expect(budget(page)).toHaveValue('10.00');
+  await expect(box).toContainText('Our guess: enough to find about 43 people to write to.');
+  await budget(page).fill('0.30');
+  await expect(box).toContainText('about 1 person to write to.');
+  await budget(page).fill('0.10');
+  await expect(box).toContainText('probably not enough to find one person.');
   for (const [wrong, why] of [['', 'Enter a budget'], ['ten', 'Enter a budget'], ['0', 'more than 0']]) {
     await budget(page).fill(wrong);
     await page.getByRole('button', { name: 'Approve and start' }).click();

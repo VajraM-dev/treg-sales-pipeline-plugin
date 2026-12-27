@@ -551,9 +551,11 @@ pub struct LeadView {
     /// Their newest reply, while it is unanswered.
     pub reply: Option<ReplyView>,
     pub message: Option<MessageView>,
-    /// What to check before sending, from the country rule for the usable address: its conditions,
-    /// then its note. Shown, never copied. Empty when there is no usable address or no rule.
+    /// What to check before sending: the conditions of the country rule for the usable address.
+    /// Shown, never copied. Empty when there is no usable address or no rule.
     pub checks: Vec<String>,
+    /// Background to that rule, such as the law it comes from. Shown apart from the checks.
+    pub rule_note: String,
     pub close_reason: Option<String>,
     pub deal_minor: Option<i64>,
     pub deal_currency: Option<String>,
@@ -644,6 +646,8 @@ pub struct BudgetView {
     /// Ceilings of pending and held lookups.
     pub reserved_micro: i64,
     pub left_micro: i64,
+    /// The plan that set this budget has ended, so `approved_micro` is only what was charged.
+    pub plan_ended: bool,
 }
 
 /// Money counts from the plan's approval.
@@ -652,6 +656,8 @@ pub struct PlanView {
     pub plan_id: i64,
     pub state: PlanState,
     pub suggested_micro: i64,
+    /// A guess at what one person who is ready to write to costs, from `recipes::person_cost`.
+    pub person_micro: i64,
     pub limit_micro: Option<i64>,
     pub charged_micro: i64,
     pub reserved_micro: i64,

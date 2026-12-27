@@ -57,6 +57,18 @@ fn ended() -> Error {
     usage("This plan has ended. Create a new one.")
 }
 
+/// Whether this budget came from a plan that has ended.
+pub(crate) fn gave_and_ended(conn: &Connection, budget: &Budget) -> Result<bool> {
+    let Some(id) = budget
+        .approved_via
+        .strip_prefix("plan ")
+        .and_then(|id| id.parse().ok())
+    else {
+        return Ok(false);
+    };
+    Ok(plans::plan(conn, id)?.is_some_and(|plan| plan.state != PlanState::Approved))
+}
+
 fn total_spent(conn: &Connection, campaign_id: i64) -> Result<i64> {
     Ok(lookups::charged_micro(conn, campaign_id)?
         .saturating_add(lookups::reserved_micro(conn, campaign_id)?))
@@ -172,6 +184,7 @@ fn view(conn: &Connection, plan: Plan) -> Result<PlanView> {
         plan_id: plan.id,
         state: plan.state,
         suggested_micro: plan.suggested_micro,
+        person_micro: crate::recipes::person_cost()?,
         limit_micro: plan.limit_micro,
         charged_micro: charged,
         reserved_micro: reserved,

@@ -163,6 +163,7 @@ pub(crate) fn explain_missing(missing: &Missing) -> String {
         Missing::Fit => "Missing: a fit".into(),
         Missing::Route => "Missing: an email address".into(),
         Missing::VerifiedEmail => "Missing: verified email".into(),
+        Missing::ValidEmail => "Missing: another email address, what was found is invalid".into(),
         Missing::CountryConsent(country) if country.trim().is_empty() => {
             "Missing: their country".into()
         }
@@ -705,16 +706,10 @@ pub(crate) fn view_lead_for(
     let email = usable.map(|route| route.value.clone());
     let rule =
         usable.and_then(|route| rules.rule(&person.country, rules::is_named_address(&route.value)));
-    let checks = match rule {
-        Some(rule) => {
-            let mut checks = rule.conditions.clone();
-            if !rule.note.trim().is_empty() {
-                checks.push(rule.note.clone());
-            }
-            checks
-        }
-        None => Vec::new(),
-    };
+    let checks = rule.map(|rule| rule.conditions.clone()).unwrap_or_default();
+    let rule_note = rule
+        .map(|rule| rule.note.trim().to_string())
+        .unwrap_or_default();
     let kind = message_kind(lead);
     let message = draft.as_ref().map(|draft| {
         let footer = message_footer(&person, rules, &profile, kind, usable);
@@ -832,6 +827,7 @@ pub(crate) fn view_lead_for(
         reply,
         message,
         checks,
+        rule_note,
         close_reason: lead.close_reason.clone(),
         deal_minor: lead.deal_minor,
         deal_currency: lead.deal_currency.clone(),
@@ -997,13 +993,19 @@ pub(crate) fn budget_view(
     };
     let charged = crate::store::lookups::charged_micro(conn, campaign_id)?;
     let reserved = crate::store::lookups::reserved_micro(conn, campaign_id)?;
+    let plan_ended = plans::gave_and_ended(conn, &budget)?;
     Ok(Some(BudgetView {
         campaign_id,
         approved_micro: budget.limit_micro,
         charged_micro: charged,
         reserved_micro: reserved,
-        // An ended plan leaves the budget at what was charged, whatever is still reserved.
-        left_micro: (budget.limit_micro - charged - reserved).max(0),
+        // An ended plan leaves nothing to spend. Its budget row still needs a limit above 0.
+        left_micro: if plan_ended {
+            0
+        } else {
+            (budget.limit_micro - charged - reserved).max(0)
+        },
+        plan_ended,
     }))
 }
 
