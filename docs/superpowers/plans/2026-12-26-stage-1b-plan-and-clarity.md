@@ -148,7 +148,8 @@ The same guards as the other routes apply.
 
 ## Left to do
 
-- **After publishing 2.0.0** (each step needs the user's approval): turn on immutable releases and protection for `v*` tags on GitHub; try install, update and uninstall from the real download on Windows; ask someone with a Mac to try it; pin the release checksums in the `setup` skill.
+- **Apple chip file:** 2.0.0 was published by hand without `pipeline-aarch64-apple-darwin.tar.gz`, because GitHub had no free macOS machine. Build it from tag `v2.0.0`, add it to the release, replace `SHA256SUMS`, and remove the notes in the README and the release.
+- **After that** (each step needs the user's approval): turn on immutable releases and protection for `v*` tags on GitHub; try install, update and uninstall from the real download on Windows; ask someone with a Mac to try it; pin the release checksums in the `setup` skill.
 - **Not tried yet:** a whole plan with real Treg lookups and the three subagents working together; the Codex path with subagent steps done inline.
 - **Later stages:** music releases (Stage 2) and market studies (Stage 3), as in the design.
 

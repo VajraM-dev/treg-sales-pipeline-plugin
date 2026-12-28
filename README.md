@@ -13,6 +13,8 @@ checksum and adds `pipeline` to your PATH. Open a new terminal afterwards.
 
 **macOS and Linux** (these builds are tested only in CI)
 
+Macs with Apple chips have no download yet, so the installer fails there. [Build from source](#build-from-source) instead.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/VajraM-dev/treg-sales-pipeline-plugin/v2.0.0/install/install.sh | bash
 ```
@@ -25,8 +27,7 @@ irm https://raw.githubusercontent.com/VajraM-dev/treg-sales-pipeline-plugin/v2.0
 
 **By hand:** from `https://github.com/VajraM-dev/treg-sales-pipeline-plugin/releases/download/v2.0.0/`,
 download `SHA256SUMS` and your archive: `pipeline-x86_64-pc-windows-msvc.zip`, or `pipeline-<target>.tar.gz`
-for `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-musl` or
-`aarch64-unknown-linux-musl`. Compare the checksum, unpack, and put the program in a folder on your PATH.
+for `x86_64-apple-darwin`, `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`. Compare the checksum, unpack, and put the program in a folder on your PATH.
 
 `pipeline update` installs the newest version. `pipeline uninstall` removes the program and keeps your data.
 
